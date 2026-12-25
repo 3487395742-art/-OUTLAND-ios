@@ -1,0 +1,28 @@
+name: 生成未签名IPA
+
+on:
+  workflow_dispatch:      # 只手动跑一次，不因提交文件自动消耗构建
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译并打包（不签名）
+        run: bash build_unsigned_ipa.sh
+
+      - name: 复核 IPA 结构
+        run: |
+          unzip -l HTML工坊_未签名.ipa
+          if unzip -Z1 HTML工坊_未签名.ipa | grep -E 'CodeSignature|mobileprovision'; then
+            echo "!! 出现签名文件"; exit 1
+          fi
+          echo "OK: 标准未签名 IPA"
+
+      - name: 上传未签名 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: HTML工坊_未签名IPA
+          path: HTML工坊_未签名.ipa
+          if-no-files-found: error

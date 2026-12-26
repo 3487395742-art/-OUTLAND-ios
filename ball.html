@@ -1,0 +1,2533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05070f">
+<title>吊球合成 · Merge Balls</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{
+    margin:0;padding:0;height:100%;overflow:hidden;
+    background:#05070f;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    user-select:none;-webkit-user-select:none;
+  }
+  #app{
+    position:fixed;inset:0;overflow:hidden;
+    background:
+      radial-gradient(ellipse 95% 62% at 50% 0%, #1b2f4d 0%, #0a1223 46%, #04060d 100%);
+  }
+  svg#game{
+    position:absolute;inset:0;width:100%;height:100%;z-index:2;
+    display:block;touch-action:none;will-change:transform;
+  }
+  /* 静态噪点纹理（一次性生成后平铺，替代昂贵的 SVG feTurbulence 滤镜） */
+  #grain{
+    position:absolute;inset:0;z-index:3;pointer-events:none;opacity:.045;
+    background-repeat:repeat;
+  }
+
+  /* ── 背景：极光 / 光斑 / 星尘 ──
+     全部移到 HTML 合成层，避免 SVG 内逐元素动画触发整层重绘 */
+  #sky{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none;contain:strict}
+  .aurora{
+    position:absolute;border-radius:50%;will-change:transform;
+    animation:auroraFlow 26s ease-in-out infinite alternate;
+  }
+  .aurora.b{ animation-duration:34s; animation-direction:alternate-reverse; }
+  .au0{left:-15%;top:6%;width:130%;height:46%;opacity:.20;
+    background:radial-gradient(ellipse at center, rgba(96,165,250,.62), rgba(99,102,241,.24) 42%, transparent 72%)}
+  .au1{left:-10%;top:62%;width:118%;height:52%;opacity:.20;
+    background:radial-gradient(ellipse at center, rgba(244,114,182,.40), rgba(168,85,247,.18) 42%, transparent 72%)}
+  @keyframes auroraFlow{
+    from{ transform:translate3d(-2%,2%,0) scale(1) rotate(-3deg); }
+    to  { transform:translate3d(3%,-3%,0) scale(1.18) rotate(4deg); }
+  }
+  .blob{position:absolute;border-radius:50%;will-change:transform;
+    animation:drift 20s ease-in-out infinite alternate}
+  .bl0{left:2%;top:8%;width:52%;height:34%;
+    background:radial-gradient(circle, rgba(79,155,255,.46), rgba(59,130,246,.16) 48%, transparent 72%)}
+  .bl1{left:56%;top:46%;width:58%;height:38%;animation-duration:23s;
+    background:radial-gradient(circle, rgba(167,139,250,.44), rgba(139,92,246,.14) 48%, transparent 72%)}
+  .bl2{left:0%;top:72%;width:48%;height:32%;animation-duration:26s;
+    background:radial-gradient(circle, rgba(34,211,238,.38), rgba(6,182,212,.10) 48%, transparent 72%)}
+  @keyframes drift{
+    from{ transform:translate3d(0,0,0) scale(1); }
+    to  { transform:translate3d(4%,-5%,0) scale(1.14); }
+  }
+  /* 星尘烘焙进单张 canvas，仅整层做一次极缓呼吸 */
+  #stars{position:absolute;inset:0;width:100%;height:100%;
+    will-change:opacity;animation:skyTwinkle 7s ease-in-out infinite}
+  @keyframes skyTwinkle{0%,100%{opacity:.55}50%{opacity:1}}
+  #sky.low .aurora,#sky.low .blob,#sky.low #stars{animation:none}
+  #app.low #scan,#app.low #aimGlow,#app.low #dangerGlow{animation:none}
+
+  /* ── 容器内扫描光 ── */
+  #scan{ animation:scanMove 9s linear infinite; }
+  @keyframes scanMove{
+    from{ transform:translateY(-220px); }
+    to  { transform:translateY(1100px); }
+  }
+
+  /* ── 危险线脉动 ── */
+  #dangerLine{ animation:dangerPulse 1.8s ease-in-out infinite; }
+  #dangerGlow{ animation:dangerGlowPulse 1.8s ease-in-out infinite; }
+  #dangerLine.warn{ animation:dangerPulseFast .52s ease-in-out infinite; }
+  #dangerGlow.warn{ animation:dangerGlowFast .52s ease-in-out infinite; }
+  @keyframes dangerPulse{ 0%,100%{ opacity:.30; } 50%{ opacity:.90; } }
+  @keyframes dangerGlowPulse{ 0%,100%{ opacity:.10; } 50%{ opacity:.34; } }
+  @keyframes dangerPulseFast{ 0%,100%{ opacity:.45; } 50%{ opacity:1; } }
+  @keyframes dangerGlowFast{ 0%,100%{ opacity:.20; } 50%{ opacity:.52; } }
+  #dangerZone{ transition:height .5s ease, opacity .5s ease; }
+  #dangerVeil{
+    position:absolute;inset:0;z-index:3;pointer-events:none;opacity:0;
+    background:radial-gradient(ellipse 80% 46% at 50% 0%, rgba(248,70,90,.42), transparent 72%);
+    transition:opacity .12s linear;
+  }
+
+  /* ── 虚线流动 ── */
+  #aim,#aimGlow{ stroke-dasharray:3 8; animation:dash 1.15s linear infinite; }
+  #rope{ stroke-dasharray:4 6; animation:dash .85s linear infinite; }
+  @keyframes dash{ to{ stroke-dashoffset:-11; } }
+
+  /* ── 落点指示 ── */
+  #aimMark{ transition:opacity .18s ease; }
+  #aimMark .m1{
+    transform-box:fill-box;transform-origin:center;
+    animation:markPulse 1.5s ease-out infinite;
+  }
+  #aimMark .m2{
+    transform-box:fill-box;transform-origin:center;
+    animation:markPulse 1.5s ease-out .75s infinite;
+  }
+  @keyframes markPulse{
+    0%  { transform:scale(.55); opacity:.85; }
+    100%{ transform:scale(1.9); opacity:0; }
+  }
+
+  /* ── 机制动效：风线 / 锁定区 / 灼烧 ── */
+  .windLine{
+    transform-box:fill-box;transform-origin:center;
+    animation:windFlow 2.4s linear infinite;
+  }
+  @keyframes windFlow{
+    from{ transform:translateX(-110px); opacity:.0; }
+    25% { opacity:.55; }
+    75% { opacity:.55; }
+    to  { transform:translateX(110px); opacity:0; }
+  }
+  #lockZone.on{ animation:lockBlink .46s ease-in-out infinite; }
+  @keyframes lockBlink{ 0%,100%{ opacity:.18; } 50%{ opacity:.46; } }
+  #lockLabel.on{ animation:lockLabelBlink .9s ease-in-out infinite; }
+  @keyframes lockLabelBlink{ 0%,100%{ opacity:.45; } 50%{ opacity:1; } }
+  .burning{ animation:burnPulse .42s ease-in-out infinite; }
+  @keyframes burnPulse{ 0%,100%{ opacity:1; } 50%{ opacity:.55; } }
+  .obs{ transform-box:fill-box;transform-origin:center; }
+  .obs.hit{ animation:obsHit .3s ease-out; }
+  @keyframes obsHit{ 0%{ transform:scale(1); } 45%{ transform:scale(1.18); } 100%{ transform:scale(1); } }
+
+  /* 陨石吊球：绳索与落点线转警示红 */
+  #hang.meteor #rope{ stroke:#ff9b9b; }
+  #hang.meteor #ropeGlow{ stroke:#f87171; opacity:.20; }
+  #hang.meteor .obs.meteor{ filter:drop-shadow(0 0 9px rgba(248,113,133,.75)); }
+
+  /* 未瞄准的散球：略暗，提示不会参与合成 */
+  #balls .dim{ opacity:.62; }
+
+  /* ── 吊球呼吸 + 摆动 ── */
+  .hanging{
+    transform-box:fill-box;transform-origin:center;
+    animation:breathe 2.3s ease-in-out infinite;
+  }
+  @keyframes breathe{
+    0%,100%{ transform:translateY(0) scale(1) rotate(-1.4deg); }
+    50%    { transform:translateY(2.5px) scale(1.055) rotate(1.4deg); }
+  }
+
+  /* ── 球体光晕 / 高阶光环 ── */
+  /* 光晕渐变为静态纹理，避免每颗高阶球都跑一条无限动画 */
+  .halo{
+    transform-box:fill-box;transform-origin:center;
+    animation:haloSpin 16s linear infinite;
+  }
+  .halo.rev{ animation-duration:22s; animation-direction:reverse; }
+  @keyframes haloSpin{ to{ transform:rotate(360deg); } }
+
+  /* ── SVG 内 HUD（永不遮挡危险线） ── */
+  #hudLeft,#hudRight,#windBox,#comboSvg{ transition:opacity .2s ease; }
+  #scoreText{ transform-box:fill-box;transform-origin:center; }
+  #scoreText.bump{ animation:numBump .46s cubic-bezier(.2,1.7,.4,1); }
+  @keyframes numBump{
+    0%  { transform:scale(1); }
+    26% { transform:scale(1.55); }
+    100%{ transform:scale(1); }
+  }
+  #comboSvg{ transform-box:fill-box;transform-origin:center; }
+  #comboSvg.hit{ animation:comboHit .4s cubic-bezier(.2,1.7,.4,1); }
+  @keyframes comboHit{
+    0%{ transform:scale(1); } 40%{ transform:scale(1.22); } 100%{ transform:scale(1); }
+  }
+  #stageFx{ opacity:0;transform-box:fill-box;transform-origin:center; }
+  #stageFx.show{ animation:stagePop 1.35s ease-out; }
+  @keyframes stagePop{
+    0%  { opacity:0; transform:translateY(16px) scale(.78); }
+    16% { opacity:1; transform:translateY(0) scale(1); }
+    68% { opacity:1; transform:translateY(0) scale(1); }
+    100%{ opacity:0; transform:translateY(-18px) scale(1.06); }
+  }
+
+  /* ── 规则提示 toast ── */
+  #toast{
+    position:absolute;left:50%;top:50%;z-index:7;pointer-events:none;
+    transform:translate(-50%,-50%);
+    padding:11px 20px;border-radius:999px;
+    background:rgba(10,20,38,.94);
+    border:1px solid rgba(125,211,252,.34);
+    box-shadow:0 10px 34px rgba(0,0,0,.6), 0 0 26px rgba(56,189,248,.14);
+    color:#cfe8ff;font-size:12px;font-weight:600;letter-spacing:1px;
+    white-space:nowrap;opacity:0;
+  }
+  #toast.show{ animation:toastAnim 3.4s ease forwards; }
+  @keyframes toastAnim{
+    0%  { opacity:0; transform:translate(-50%,-42%); }
+    12% { opacity:1; transform:translate(-50%,-50%); }
+    78% { opacity:1; transform:translate(-50%,-50%); }
+    100%{ opacity:0; transform:translate(-50%,-58%); }
+  }
+
+  /* ── 音效开关 ── */
+  #sound{
+    position:absolute;z-index:8;
+    right:calc(14px + env(safe-area-inset-right,0px));
+    bottom:calc(16px + env(safe-area-inset-bottom,0px));
+    width:36px;height:36px;padding:0;border-radius:50%;
+    display:flex;align-items:center;justify-content:center;
+    background:rgba(16,28,52,.88);
+    border:1px solid rgba(120,185,255,.32);
+    box-shadow:0 6px 20px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.10);
+    color:#9fdcff;cursor:pointer;
+    transition:transform .16s ease, opacity .2s ease, box-shadow .2s ease;
+  }
+  #sound:active{ transform:scale(.9); }
+  #sound.muted{ color:#7089aa;opacity:.72; }
+  #sound svg{ width:19px;height:19px;display:block; }
+  #sound .wave{ transition:opacity .2s ease; }
+  #sound.muted .wave{ opacity:0; }
+  #sound .slash{ opacity:0;transition:opacity .2s ease; }
+  #sound.muted .slash{ opacity:1; }
+
+  /* 合成闪光 */
+  #flash{
+    position:absolute;inset:0;z-index:4;pointer-events:none;opacity:0;
+  }
+  #flash.on{ animation:flashAnim .5s ease-out; }
+  @keyframes flashAnim{ 0%{ opacity:1; } 100%{ opacity:0; } }
+
+  /* ── 结束 / 通关面板 ── */
+  #over{
+    position:absolute;inset:0;z-index:10;
+    display:flex;align-items:center;justify-content:center;
+    background:rgba(4,8,18,.92);
+    transition:opacity .3s ease;
+  }
+  #over.hidden{ opacity:0;pointer-events:none; }
+  .panel{
+    position:relative;overflow:hidden;
+    padding:38px 46px 34px;border-radius:30px;text-align:center;
+    background:linear-gradient(165deg,#1d2c4a 0%,#0b1324 100%);
+    border:1px solid rgba(130,190,255,.28);
+    box-shadow:0 30px 90px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.10), 0 0 60px rgba(99,102,241,.16);
+    animation:pop .42s cubic-bezier(.2,1.5,.45,1) both;
+  }
+  .panel::before{
+    content:"";position:absolute;left:-60%;top:-90%;width:220%;height:120%;
+    background:radial-gradient(ellipse at center, rgba(125,211,252,.16), transparent 62%);
+    pointer-events:none;animation:haloSpin 18s linear infinite;
+  }
+  .panel.win{
+    border-color:rgba(251,191,36,.42);
+    box-shadow:0 30px 90px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.14), 0 0 80px rgba(251,191,36,.22);
+  }
+  .panel.win::before{ background:radial-gradient(ellipse at center, rgba(251,191,36,.22), transparent 62%); }
+  .panel.win h1{
+    background:linear-gradient(120deg,#fde68a,#fbbf24,#f472b6);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 0 16px rgba(251,191,36,.45));
+  }
+  @keyframes pop{
+    from{ transform:scale(.8) translateY(14px); opacity:0; }
+    to  { transform:scale(1) translateY(0); opacity:1; }
+  }
+  .panel h1{
+    position:relative;margin:0 0 10px;font-size:27px;font-weight:800;letter-spacing:4px;
+    background:linear-gradient(120deg,#7dd3fc,#a78bfa,#f472b6);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 0 14px rgba(125,211,252,.35));
+  }
+  .panel p{position:relative;margin:0;color:#94a3b8;font-size:13px;letter-spacing:2px;}
+  .panel p b{
+    display:block;margin-top:8px;font-size:50px;font-weight:900;letter-spacing:1px;
+    color:#e0f2fe;font-variant-numeric:tabular-nums;
+    text-shadow:0 0 32px rgba(56,189,248,.7);
+  }
+  .best{
+    position:relative;margin-top:14px;color:#7f9dc4;font-size:12px;letter-spacing:1.5px;
+  }
+  .best b{ color:#fbbf72;font-size:15px;font-variant-numeric:tabular-nums; }
+  #restart{
+    position:relative;overflow:hidden;display:block;margin:26px auto 0;
+    padding:14px 46px;border:none;border-radius:999px;
+    background:linear-gradient(135deg,#38bdf8,#6366f1,#a855f7);
+    color:#fff;font-size:16px;font-weight:700;letter-spacing:3px;cursor:pointer;
+    box-shadow:0 12px 34px rgba(56,189,248,.5), inset 0 1px 0 rgba(255,255,255,.3);
+    transition:transform .15s ease, box-shadow .15s ease;
+  }
+  #restart::after{
+    content:"";position:absolute;top:0;left:-90%;width:60%;height:100%;
+    background:linear-gradient(100deg,transparent,rgba(255,255,255,.42),transparent);
+    animation:btnShine 3.2s ease-in-out infinite;
+  }
+  @keyframes btnShine{ 0%{ left:-90%; } 55%,100%{ left:140%; } }
+  #restart:active{ transform:scale(.94); box-shadow:0 4px 14px rgba(56,189,248,.4); }
+  #continue{
+    display:none;position:relative;margin:12px auto 0;
+    padding:11px 30px;border:none;border-radius:999px;
+    background:linear-gradient(135deg,#a855f7,#f472b6);
+    color:#fff;font-size:13px;font-weight:700;letter-spacing:2px;cursor:pointer;
+    box-shadow:0 8px 24px rgba(236,72,153,.4), inset 0 1px 0 rgba(255,255,255,.24);
+  }
+  #continue:active{ transform:scale(.94); }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <div id="sky">
+    <div class="aurora au0"></div><div class="aurora b au1"></div>
+    <div class="blob bl0"></div><div class="blob bl1"></div><div class="blob bl2"></div>
+    <canvas id="stars"></canvas>
+  </div>
+
+  <svg id="game" viewBox="0 0 400 620" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+    <defs id="defs">
+      <clipPath id="tankClip">
+        <rect id="clipRect" x="20" y="92" width="360" height="500" rx="16"/>
+      </clipPath>
+    </defs>
+
+    <!-- 背景已移至 HTML 合成层 #sky -->
+
+    <!-- 容器外发光 -->
+    <rect id="tankHalo" x="6" y="78" width="388" height="528" rx="28"
+          fill="url(#tankHaloGrad)" opacity=".55" pointer-events="none"/>
+
+    <!-- 容器 -->
+    <rect id="tank" x="20" y="92" width="360" height="500" rx="16"
+          fill="url(#tankGrad)" stroke="url(#tankStroke)" stroke-width="2"/>
+    <g id="tankFx" clip-path="url(#tankClip)" pointer-events="none">
+      <rect id="floorGlow" x="20" y="540" width="360" height="70" fill="url(#floorGrad)" opacity=".6"/>
+      <rect id="scan" x="20" y="0" width="360" height="120" fill="url(#scanGrad)" opacity=".5"/>
+      <rect id="dangerZone" x="20" y="92" width="360" height="0"
+            fill="url(#dangerZoneGrad)" opacity="0"/>
+    </g>
+    <rect id="tankShade" x="20" y="92" width="360" height="72"
+          fill="url(#topShade)" pointer-events="none"/>
+    <rect id="tankInner" x="21.5" y="93.5" width="357" height="497" rx="15"
+          fill="none" stroke="url(#innerEdge)" stroke-width="1.4" opacity=".65" pointer-events="none"/>
+
+    <!-- 危险线 -->
+    <line id="dangerGlow" x1="22" y1="92" x2="378" y2="92"
+          stroke="#f87171" stroke-width="7" opacity=".18" stroke-linecap="round"
+          stroke-dasharray="7 9" pointer-events="none"/>
+    <line id="dangerLine" x1="22" y1="92" x2="378" y2="92"
+          stroke="#ff8a8a" stroke-width="1.8" stroke-dasharray="7 9" stroke-linecap="round"
+          pointer-events="none"/>
+
+    <!-- 机制层：风线 / 锁定区 -->
+    <g id="mech" clip-path="url(#tankClip)" pointer-events="none">
+      <g id="windLines"></g>
+      <rect id="lockZone" x="176" y="92" width="48" height="500"
+            fill="url(#lockGrad)" opacity="0"/>
+      <text id="lockLabel" x="200" y="116" font-size="11" font-weight="800"
+            text-anchor="middle" letter-spacing="2" fill="#ffb4b4" opacity="0">落点锁定</text>
+    </g>
+
+    <!-- 瞄准线（随风弯曲的落点预测） + 落点指示 -->
+    <path id="aimGlow" d="M200 66 L200 580"
+          stroke="#7dd3fc" stroke-width="7" opacity="0" stroke-linecap="round"
+          fill="none" pointer-events="none"/>
+    <path id="aim" d="M200 66 L200 580"
+          stroke="#9fdcff" stroke-width="1.5" stroke-linecap="round" opacity="0"
+          fill="none" pointer-events="none"/>
+    <g id="aimMark" opacity="0" pointer-events="none">
+      <circle class="m1" cx="0" cy="0" r="12" fill="none" stroke="#7dd3fc" stroke-width="1.4"/>
+      <circle class="m2" cx="0" cy="0" r="12" fill="none" stroke="#a78bfa" stroke-width="1"/>
+      <circle cx="0" cy="0" r="3" fill="#dff4ff" opacity=".9"/>
+      <line x1="-18" y1="0" x2="-9" y2="0" stroke="#7dd3fc" stroke-width="1" opacity=".7"/>
+      <line x1="9" y1="0" x2="18" y2="0" stroke="#7dd3fc" stroke-width="1" opacity=".7"/>
+    </g>
+
+    <!-- 球体层 -->
+    <g id="balls" clip-path="url(#tankClip)"></g>
+    <!-- 特效层 -->
+    <g id="fx" clip-path="url(#tankClip)"></g>
+
+    <!-- 吊球 -->
+    <g id="hang" style="display:none">
+      <line id="ropeGlow" x1="200" y1="0" x2="200" y2="46"
+            stroke="#7dd3fc" stroke-width="8" opacity=".10" stroke-linecap="round"/>
+      <line id="rope" x1="200" y1="0" x2="200" y2="46"
+            stroke="#8fd6ff" stroke-width="2" stroke-linecap="round"/>
+      <g id="hangBall"></g>
+    </g>
+
+    <!-- SVG 内 HUD：全部位于容器上沿之外，中间留空给吊球 -->
+    <g id="hudSvg" pointer-events="none">
+      <g id="hudLeft">
+        <rect x="20" y="8" width="142" height="38" rx="19"
+              fill="url(#hudGlass)" stroke="url(#hudEdge)" stroke-width="1"/>
+        <circle cx="40" cy="27" r="7" fill="url(#icoGrad)"/>
+        <circle cx="40" cy="27" r="10" fill="url(#gHi)" opacity=".5"/>
+        <text x="54" y="28" font-size="11" font-weight="600" fill="#8ab4e8"
+              letter-spacing="1.5" dominant-baseline="central">分数</text>
+        <text id="scoreText" x="152" y="28" font-size="20" font-weight="800" fill="#eaf7ff"
+              text-anchor="end" dominant-baseline="central"
+              style="font-variant-numeric:tabular-nums">0</text>
+      </g>
+
+      <g id="hudRight">
+        <rect x="238" y="8" width="142" height="38" rx="19"
+              fill="url(#hudGlass)" stroke="url(#hudEdge)" stroke-width="1"/>
+        <text id="stageText" x="250" y="22" font-size="9.5" font-weight="800" fill="#8ab4e8"
+              letter-spacing="1.2" dominant-baseline="central">STAGE 1/5</text>
+        <text id="targetText" x="368" y="22" font-size="9.5" font-weight="700" fill="#c9a7ff"
+              text-anchor="end" letter-spacing=".6" dominant-baseline="central">目标 1024</text>
+        <rect x="250" y="32" width="118" height="4" rx="2" fill="#ffffff" opacity=".13"/>
+        <rect id="progFill" x="250" y="32" width="0" height="4" rx="2" fill="url(#progGrad)"/>
+        <circle id="progDot" cx="250" cy="34" r="3" fill="#eaf8ff" opacity="0"/>
+      </g>
+
+      <g id="windBox">
+        <rect x="20" y="53" width="142" height="26" rx="13"
+              fill="rgba(16,28,52,.78)" stroke="rgba(120,185,255,.30)" stroke-width="1"/>
+        <text id="windText" x="32" y="66.5" font-size="11" font-weight="800" fill="#8fd6ff"
+              letter-spacing=".6" dominant-baseline="central">风 → 0.8</text>
+        <text id="spotText" x="150" y="66.5" font-size="10.5" font-weight="700" fill="#8ab4e8"
+              text-anchor="end" letter-spacing=".5" dominant-baseline="central">同点 0/3</text>
+      </g>
+
+      <g id="comboSvg" opacity="0">
+        <rect x="248" y="53" width="132" height="26" rx="13"
+              fill="rgba(244,114,182,.16)" stroke="rgba(244,114,182,.5)" stroke-width="1"/>
+        <text id="comboText" x="314" y="66.5" font-size="12" font-weight="800" fill="#ffd9f0"
+              text-anchor="middle" letter-spacing="1" dominant-baseline="central">连击 ×2</text>
+      </g>
+
+      <text id="stageFx" x="200" y="250" font-size="30" font-weight="900"
+            text-anchor="middle" dominant-baseline="central" letter-spacing="4"
+            fill="url(#progGrad)" stroke="rgba(4,10,24,.62)" stroke-width="3"
+            paint-order="stroke fill">STAGE 2</text>
+    </g>
+  </svg>
+
+  <div id="grain"></div>
+  <div id="dangerVeil"></div>
+  <div id="flash"></div>
+  <div id="toast"></div>
+  <button id="sound" aria-label="音效开关">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+         stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 9.5h3.4L12 5.6v12.8l-4.6-3.9H4z"/>
+      <g class="wave"><path d="M15.6 9a4.2 4.2 0 0 1 0 6"/><path d="M18.2 6.6a7.6 7.6 0 0 1 0 10.8"/></g>
+      <path class="slash" d="M16 9.4l5 5.2M21 9.4l-5 5.2"/>
+    </svg>
+  </button>
+
+  <div id="over" class="hidden">
+    <div class="panel" id="panel">
+      <h1 id="overTitle">游戏结束</h1>
+      <p><span id="overLabelText">本局得分</span><b id="finalScore">0</b></p>
+      <div class="best">最高分 <b id="bestScore">0</b> · <span id="overStage">STAGE 1/5</span></div>
+      <button id="restart">再来一局</button>
+      <button id="continue">继续挑战</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  const NS = 'http://www.w3.org/2000/svg';
+
+  /* ───────── DOM ───────── */
+  const svg        = document.getElementById('game');
+  const defs       = document.getElementById('defs');
+  const skyEl      = document.getElementById('sky');
+  const grain      = document.getElementById('grain');
+  const tankHalo   = document.getElementById('tankHalo');
+  const tank       = document.getElementById('tank');
+  const tankShade  = document.getElementById('tankShade');
+  const tankInner  = document.getElementById('tankInner');
+  const floorGlow  = document.getElementById('floorGlow');
+  const clipRect   = document.getElementById('clipRect');
+  const dangerLine = document.getElementById('dangerLine');
+  const dangerGlow = document.getElementById('dangerGlow');
+  const dangerZone = document.getElementById('dangerZone');
+  const dangerVeil = document.getElementById('dangerVeil');
+  const aimEl      = document.getElementById('aim');
+  const aimGlow    = document.getElementById('aimGlow');
+  const aimMark    = document.getElementById('aimMark');
+  const ballsG     = document.getElementById('balls');
+  const fxG        = document.getElementById('fx');
+  const hangG      = document.getElementById('hang');
+  const hangBall   = document.getElementById('hangBall');
+  const ropeEl     = document.getElementById('rope');
+  const ropeGlow   = document.getElementById('ropeGlow');
+  const scoreText  = document.getElementById('scoreText');
+  const stageText  = document.getElementById('stageText');
+  const targetText = document.getElementById('targetText');
+  const progFill   = document.getElementById('progFill');
+  const progDot    = document.getElementById('progDot');
+  const comboG     = document.getElementById('comboSvg');
+  const comboText  = document.getElementById('comboText');
+  const windLines  = document.getElementById('windLines');
+  const windText   = document.getElementById('windText');
+  const spotText   = document.getElementById('spotText');
+  const lockZone   = document.getElementById('lockZone');
+  const lockLabel  = document.getElementById('lockLabel');
+  const hudLeft    = document.getElementById('hudLeft');
+  const hudRight   = document.getElementById('hudRight');
+  const windBox    = document.getElementById('windBox');
+  const stageFx    = document.getElementById('stageFx');
+  const toastEl    = document.getElementById('toast');
+  const flashEl    = document.getElementById('flash');
+  const overEl     = document.getElementById('over');
+  const panelEl    = document.getElementById('panel');
+  const overTitle  = document.getElementById('overTitle');
+  const overLabelText = document.getElementById('overLabelText');
+  const finalEl    = document.getElementById('finalScore');
+  const bestEl     = document.getElementById('bestScore');
+  const overStage  = document.getElementById('overStage');
+  const restartB   = document.getElementById('restart');
+  const continueB  = document.getElementById('continue');
+  const soundB     = document.getElementById('sound');
+
+  /* ───────── 常量 ───────── */
+  const WALL_L = 20;
+  const WALL_R = 380;
+  const TOP    = 92;
+  const HANG_Y = 58;
+  let   GRAV   = 1900;
+  let   VH     = 620;
+  let   FLOOR  = 600;
+
+  const LEVELS = [
+    { r:12, label:'2',   v:2,   c:['#f0fbff','#5cc9ff','#0b4a7a'] },
+    { r:16, label:'4',   v:4,   c:['#eafff2','#3ade8b','#0b5636'] },
+    { r:21, label:'8',   v:8,   c:['#fffbe0','#ffcf3f','#8a5310'] },
+    { r:27, label:'16',  v:16,  c:['#fff0dc','#ff9146','#8a3410'] },
+    { r:34, label:'32',  v:32,  c:['#ffe3e3','#ff5f6d','#7d1526'] },
+    { r:42, label:'64',  v:64,  c:['#f5e6ff','#b06bff','#4a1a80'] },
+    { r:51, label:'128', v:128, c:['#ffe6f5','#ff6fbd','#7c1550'] },
+    { r:61, label:'256', v:256, c:['#e2fbff','#22d3ee','#0a4f66'] },
+    { r:70, label:'512', v:512, c:['#f6ffe2','#a3e635','#365314'] },
+    { r:78, label:'1024',v:1024,c:['#fffbee','#fbbf24','#78350f'] },
+    { r:86, label:'2048',v:2048,c:['#eef2ff','#818cf8','#312e81'] },
+    { r:94, label:'4096',v:4096,c:['#fff1f2','#fb7185','#881337'] }
+  ];
+  const MAXL = LEVELS.length - 1;
+
+  /* ── 通关阶梯 ──
+     通关 1024 → 挑战 2048 → 终极 4096 → 无限冲分
+     每进阶一层：额外叠加重力/冷却/危险区/判负容限加码，并撒入干扰球 */
+  const GOALS = [
+    { lv:9,  title:'通关达成', label:'合成 1024', next:'挑战 2048' },
+    { lv:10, title:'挑战达成', label:'合成 2048', next:'终极 4096' },
+    { lv:11, title:'终极达成', label:'合成 4096', next:'进入无限' }
+  ];
+
+  /* ── 难度曲线 ──
+     分数只驱动 5 阶段难度推进，不再作为通关条件。
+     每过一关：重力↑、投放冷却↓、危险带↑、判负容限↓、投放球等级上限↑、预置干扰球↑ */
+  const STAGES = [
+    { target:240,  grav:1900, cool:.30, warn:1.40, zone:0,  seed:0 },
+    { target:800,  grav:2060, cool:.27, warn:1.25, zone:14, seed:1 },
+    { target:1800, grav:2220, cool:.24, warn:1.10, zone:28, seed:1 },
+    { target:3200, grav:2380, cool:.21, warn:.95,  zone:42, seed:2 },
+    { target:5200, grav:2540, cool:.18, warn:.80,  zone:58, seed:2 }
+  ];
+  /* 投放等级池刻意分散：等级种类多，随机投放不易撞上同级，
+     只有记住同级球所在列、主动瞄准才能稳定合成 */
+  const SPAWN_W = [
+    [34,26,20,14, 6, 0,   0],
+    [27,24,21,17, 9, 2,   0],
+    [22,22,21,18,12, 4, 1],
+    [18,20,21,19,14, 6, 2],
+    [15,18,21,20,16, 8, 3]
+  ];
+
+  /* ── 机制参数 ── */
+  const LOCK_W = 48;          // 落点锁定区宽度
+  const SAME_TOL = 20;        // 判定"同一点"的容差
+  const OBS_R = 19;           // 陨石球半径
+  const METEOR_R = 148;       // 陨石爆炸影响半径
+  const METEOR_MAX = 2;       // 最多炸毁（降 1 级）的球数
+  let FX_CAP = 92;             // 同屏特效上限（自适应降级时更低）
+  const EVENTS = ['阵风', '湍流', '陨石'];
+
+  /* ───────── 状态 ───────── */
+  let balls   = [];
+  let pending = [];
+  let fx      = [];
+  let score   = 0;
+  let best    = 0;
+  let state   = 'playing';
+  let holding = false;
+  let holdLevel = 0;
+  let holdMeteor = false;
+  let meteorPending = false;
+  let lastMeteorDrop = -9;
+  let holdX = 200;
+  let holdCooldown = 0.20;
+  let dragging = false;
+  let dangerT = 0;
+  let zonePulse = 0;
+  let shake = 0;
+  let combo = 0, comboT = 0;
+
+  let stage = 1;
+  let COOL = .30, WARN = 1.4, ZONE = 0;
+  // goalIdx: 0=1024通关 1=2048挑战 2=4096终极 3=无限
+  let goalIdx = 0;
+  let vanishCount = 0;
+  let progShown = 0, progTarget = 0;
+  let pendingWin = false;
+
+  // 机制状态
+  let wind = 0, windAmp = 150, windT = 0, gust = 0, gustT = 0;
+  let dropCount = 0, lastDropX = 200, sameSpot = 0;
+  let lockX = 200, lockT = 0;
+  let eventAt = 9, eventT = 0;
+  let lockNeed = 3, obsEvery = 6;
+
+  const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+  const rgba = (hex,a) => {
+    const h = hex.replace('#','');
+    const n = parseInt(h.length === 3 ? h.split('').map(x=>x+x).join('') : h, 16);
+    return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+a+')';
+  };
+
+  /* ───────── 渐变工具 ───────── */
+  function mkRadial(id, stops, opt){
+    opt = opt || {};
+    const g = document.createElementNS(NS, 'radialGradient');
+    g.setAttribute('id', id);
+    g.setAttribute('cx', opt.cx || '50%');
+    g.setAttribute('cy', opt.cy || '50%');
+    g.setAttribute('r',  opt.r  || '50%');
+    if (opt.fx) g.setAttribute('fx', opt.fx);
+    if (opt.fy) g.setAttribute('fy', opt.fy);
+    for (const s of stops){
+      const el = document.createElementNS(NS, 'stop');
+      el.setAttribute('offset', s[0]);
+      el.setAttribute('stop-color', s[1]);
+      if (s[2] !== undefined) el.setAttribute('stop-opacity', s[2]);
+      g.appendChild(el);
+    }
+    defs.appendChild(g);
+  }
+
+  function mkLinear(id, stops, x1, y1, x2, y2){
+    const g = document.createElementNS(NS, 'linearGradient');
+    g.setAttribute('id', id);
+    g.setAttribute('x1', x1 || '0'); g.setAttribute('y1', y1 || '0');
+    g.setAttribute('x2', x2 || '0'); g.setAttribute('y2', y2 || '1');
+    for (const s of stops){
+      const el = document.createElementNS(NS, 'stop');
+      el.setAttribute('offset', s[0]);
+      el.setAttribute('stop-color', s[1]);
+      if (s[2] !== undefined) el.setAttribute('stop-opacity', s[2]);
+      g.appendChild(el);
+    }
+    defs.appendChild(g);
+  }
+
+  function buildDefs(){
+    mkLinear('tankGrad', [
+      [0,   '#142b4c', .62],
+      [.34, '#0a1830', .72],
+      [.72, '#070f20', .82],
+      [1,   '#03060e', .92]
+    ]);
+    mkLinear('tankStroke', [
+      [0,   '#9ee0ff', .70],
+      [.28, '#6366f1', .34],
+      [.68, '#8b5cf6', .40],
+      [1,   '#7dd3fc', .60]
+    ], '0','0','1','1');
+    mkLinear('innerEdge', [
+      [0,   '#ffffff', .34],
+      [.30, '#7dd3fc', .06],
+      [.70, '#a78bfa', .06],
+      [1,   '#d8b4fe', .26]
+    ], '0','0','1','1');
+    mkLinear('topShade', [[0,'#000610',.62],[1,'#000610',0]]);
+    mkLinear('floorGrad', [[0,'#38bdf8',0],[.55,'#38bdf8',.10],[1,'#a78bfa',.16]]);
+    mkLinear('scanGrad', [[0,'#ffffff',0],[.5,'#bfe6ff',.09],[1,'#ffffff',0]]);
+    mkRadial('tankHaloGrad', [
+      [0,'#3b82f6',.20],[.55,'#6366f1',.10],[1,'#6366f1',0]
+    ], { cx:'50%', cy:'46%', r:'62%' });
+    mkLinear('trailGrad', [[0,'#eaf8ff',0],[.16,'#eaf8ff',.75],[1,'#7dd3fc',0]]);
+    mkRadial('gHi', [[0,'#ffffff',.92],[.55,'#ffffff',.30],[1,'#ffffff',0]],
+      { cx:'50%', cy:'50%', r:'50%' });
+
+    /* HUD / 危险带 */
+    mkLinear('hudGlass', [[0,'#16294a',.90],[1,'#0a1426',.90]], '0','0','0','1');
+    mkLinear('hudEdge', [[0,'#8fd6ff',.48],[.5,'#6366f1',.22],[1,'#c084fc',.45]], '0','0','1','1');
+    mkRadial('icoGrad', [[0,'#ffffff'],[.42,'#7dd3fc'],[1,'#3b62d9']],
+      { cx:'34%', cy:'28%', r:'78%' });
+    mkLinear('progGrad', [[0,'#38bdf8'],[.5,'#a78bfa'],[1,'#f472b6']], '0','0','1','0');
+    mkLinear('dangerZoneGrad', [[0,'#fb7185',.36],[.55,'#f43f5e',.12],[1,'#f43f5e',0]], '0','0','0','1');
+    mkLinear('lockGrad', [[0,'#fb7185',.10],[.18,'#f43f5e',.55],[.82,'#f43f5e',.55],[1,'#fb7185',.10]], '0','0','1','0');
+    mkRadial('gObs', [[0,'#4a5570'],[.42,'#222b3e'],[1,'#080b14']],
+      { cx:'34%', cy:'26%', r:'82%', fx:'34%', fy:'26%' });
+    mkRadial('glObs', [[0,'#a855f7',.42],[.5,'#6366f1',.14],[1,'#6366f1',0]]);
+    mkLinear('gObsEdge', [[0,'#cbd5e1',.7],[.5,'#6366f1',.2],[1,'#fb7185',.6]], '0','0','1','1');
+
+    /* 背景光 */
+    mkRadial('blob0', [[0,'#4f9bff',.46],[.48,'#3b82f6',.16],[1,'#3b82f6',0]]);
+    mkRadial('blob1', [[0,'#a78bfa',.44],[.48,'#8b5cf6',.14],[1,'#8b5cf6',0]]);
+    mkRadial('blob2', [[0,'#22d3ee',.38],[.48,'#06b6d4',.10],[1,'#06b6d4',0]]);
+    mkRadial('aurora0', [[0,'#60a5fa',.62],[.42,'#6366f1',.24],[1,'#6366f1',0]],
+      { cx:'50%', cy:'50%', r:'52%' });
+    mkRadial('aurora1', [[0,'#f472b6',.40],[.42,'#a855f7',.18],[1,'#a855f7',0]],
+      { cx:'50%', cy:'50%', r:'52%' });
+
+    /* 球体通用 */
+    mkRadial('gshade', [
+      [0,'#000',0],[.52,'#000',0],[.80,'#000',.12],[1,'#000',.46]
+    ]);
+    mkRadial('gbounce', [
+      [0,'#fff',.50],[.52,'#fff',.14],[1,'#fff',0]
+    ]);
+
+    LEVELS.forEach((L, i) => {
+      mkRadial('g' + i, [
+        [0,   L.c[0]],
+        [.16, L.c[0]],
+        [.46, L.c[1]],
+        [.78, L.c[1]],
+        [1,   L.c[2]]
+      ], { cx:'34%', cy:'26%', r:'84%', fx:'34%', fy:'26%' });
+
+      mkRadial('gl' + i, [
+        [0,   L.c[1], .70],
+        [.38, L.c[1], .26],
+        [.72, L.c[1], .07],
+        [1,   L.c[1], 0]
+      ], { cx:'50%', cy:'50%', r:'50%' });
+
+      mkLinear('gr' + i, [
+        [0,   L.c[0], .90],
+        [.42, L.c[1], .30],
+        [1,   L.c[2], .80]
+      ], '0','0','1','1');
+    });
+  }
+
+  /* ───────── 背景 ───────── */
+  /* 星尘与噪点：启动时一次性烘焙成位图，运行时零滤镜、零逐元素动画 */
+  function buildBg(){
+    // 独立 PRNG：背景/噪点不消耗游戏随机序列，保证玩法数值可复现
+    let bgS = 987654321;
+    const bgRand = () => { bgS = (bgS * 1664525 + 1013904223) >>> 0; return bgS / 4294967296; };
+    const cv = document.getElementById('stars');
+    const g  = cv.getContext('2d');
+    const w  = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+    cv.width = w; cv.height = h;
+    g.clearRect(0, 0, w, h);
+    for (let i = 0; i < 42; i++){
+      const x = bgRand() * w, y = bgRand() * h * 1.45;
+      g.fillStyle = '#dff0ff';
+      if (i % 6 === 0){
+        const s = 2.2 + bgRand() * 2.2;
+        g.beginPath();
+        g.moveTo(x, y - s); g.lineTo(x + s * .22, y - s * .22);
+        g.lineTo(x + s, y);  g.lineTo(x + s * .22, y + s * .22);
+        g.lineTo(x, y + s);  g.lineTo(x - s * .22, y + s * .22);
+        g.lineTo(x - s, y);  g.lineTo(x - s * .22, y - s * .22);
+        g.closePath(); g.fill();
+      } else {
+        g.globalAlpha = .35 + bgRand() * .5;
+        g.beginPath(); g.arc(x, y, .6 + bgRand() * 1.3, 0, 6.284); g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+    // 64×64 噪点纹理，平铺后与原先 feTurbulence 观感接近，但完全静态
+    const n = document.createElement('canvas');
+    n.width = n.height = 64;
+    const ng = n.getContext('2d');
+    const img = ng.createImageData(64, 64);
+    for (let i = 0; i < img.data.length; i += 4){
+      const v = 90 + bgRand() * 165;
+      img.data[i] = img.data[i+1] = img.data[i+2] = v;
+      img.data[i+3] = 255;
+    }
+    ng.putImageData(img, 0, 0);
+    grain.style.backgroundImage = 'url(' + n.toDataURL('image/png') + ')';
+  }
+
+  /* ───────── 布局 ───────── */
+  function layout(){
+    const ratio = window.innerHeight / Math.max(1, window.innerWidth);
+    VH = Math.round(400 * ratio);
+    VH = Math.max(580, Math.min(940, VH));
+    svg.setAttribute('viewBox', '0 0 400 ' + VH);
+
+    FLOOR = VH - 16;
+    const tankH = VH - 6 - TOP;
+
+    tankHalo.setAttribute('y', TOP - 16);
+    tankHalo.setAttribute('height', tankH + 32);
+
+    tank.setAttribute('y', TOP);
+    tank.setAttribute('height', tankH);
+    tankShade.setAttribute('y', TOP);
+    tankInner.setAttribute('y', TOP + 1.5);
+    tankInner.setAttribute('height', tankH - 3);
+    floorGlow.setAttribute('y', FLOOR - 76);
+    floorGlow.setAttribute('height', 76);
+    clipRect.setAttribute('y', TOP);
+    clipRect.setAttribute('height', tankH);
+
+    dangerLine.setAttribute('y1', TOP);
+    dangerLine.setAttribute('y2', TOP);
+    dangerGlow.setAttribute('y1', TOP);
+    dangerGlow.setAttribute('y2', TOP);
+    dangerZone.setAttribute('y', TOP);
+
+    lockZone.setAttribute('y', TOP);
+    lockZone.setAttribute('height', tankH);
+    lockLabel.setAttribute('y', TOP + 24);
+
+    const lines = windLines.children;
+    for (let i = 0; i < lines.length; i++){
+      lines[i].setAttribute('y1', (TOP + 46 + (tankH - 92) * (i + .5) / lines.length).toFixed(1));
+      lines[i].setAttribute('y2', (TOP + 46 + (tankH - 92) * (i + .5) / lines.length).toFixed(1));
+    }
+
+    ropeEl.setAttribute('y1', 0);
+    ropeGlow.setAttribute('y1', 0);
+    stageFx.setAttribute('y', (TOP + Math.min(190, (VH - TOP) * .34)).toFixed(1));
+  }
+
+  function buildWindLines(){
+    for (let i = 0; i < 6; i++){
+      const l = document.createElementNS(NS, 'line');
+      const x = 90 + Math.random() * 220;
+      const len = 26 + Math.random() * 52;
+      l.setAttribute('x1', x.toFixed(1));
+      l.setAttribute('x2', (x + len).toFixed(1));
+      l.setAttribute('y1', 160);
+      l.setAttribute('y2', 160);
+      l.setAttribute('stroke', i % 2 ? '#a78bfa' : '#7dd3fc');
+      l.setAttribute('stroke-width', (1 + Math.random() * 1.4).toFixed(1));
+      l.setAttribute('stroke-linecap', 'round');
+      l.setAttribute('class', 'windLine');
+      l.style.animationDelay = (-Math.random() * 2.4).toFixed(2) + 's';
+      windLines.appendChild(l);
+    }
+  }
+
+  /* ───────── 球体工厂 ───────── */
+  function makeBallEl(level){
+    const L = LEVELS[level];
+    const r = L.r;
+    const g = document.createElementNS(NS, 'g');
+
+    const glow = document.createElementNS(NS, 'circle');
+    glow.setAttribute('r', r * 2.05);
+    glow.setAttribute('fill', 'url(#gl' + level + ')');
+    glow.setAttribute('opacity', level >= 4 ? '.5' : '.46');
+    g.appendChild(glow);
+
+    if (level >= 8){
+      const h1 = document.createElementNS(NS, 'g');
+      h1.setAttribute('class', 'halo');
+      const c1 = document.createElementNS(NS, 'circle');
+      c1.setAttribute('r', r * 1.30);
+      c1.setAttribute('fill', 'none');
+      c1.setAttribute('stroke', L.c[0]);
+      c1.setAttribute('stroke-width', '1.2');
+      c1.setAttribute('stroke-dasharray', '2 9');
+      c1.setAttribute('opacity', '.62');
+      h1.appendChild(c1);
+      g.appendChild(h1);
+
+      const h2 = document.createElementNS(NS, 'g');
+      h2.setAttribute('class', 'halo rev');
+      const c2 = document.createElementNS(NS, 'circle');
+      c2.setAttribute('r', r * 1.52);
+      c2.setAttribute('fill', 'none');
+      c2.setAttribute('stroke', '#ffffff');
+      c2.setAttribute('stroke-width', '.8');
+      c2.setAttribute('stroke-dasharray', '1 16');
+      c2.setAttribute('opacity', '.40');
+      h2.appendChild(c2);
+      g.appendChild(h2);
+    }
+
+    const body = document.createElementNS(NS, 'circle');
+    body.setAttribute('r', r);
+    body.setAttribute('fill', 'url(#g' + level + ')');
+    body.setAttribute('stroke', 'url(#gr' + level + ')');
+    body.setAttribute('stroke-width', '1.4');
+    g.appendChild(body);
+
+    const shade = document.createElementNS(NS, 'circle');
+    shade.setAttribute('r', r);
+    shade.setAttribute('fill', 'url(#gshade)');
+    g.appendChild(shade);
+
+    const bounce = document.createElementNS(NS, 'circle');
+    bounce.setAttribute('r', r * .84);
+    bounce.setAttribute('cy', r * .34);
+    bounce.setAttribute('fill', 'url(#gbounce)');
+    bounce.setAttribute('opacity', '.72');
+    g.appendChild(bounce);
+
+    const ring = document.createElementNS(NS, 'circle');
+    ring.setAttribute('r', r * .90);
+    ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', '#ffffff');
+    ring.setAttribute('stroke-width', '.8');
+    ring.setAttribute('opacity', '.13');
+    g.appendChild(ring);
+
+    const rr = r * .76, a1 = -2.58, a2 = -1.12;
+    const x1 = Math.cos(a1) * rr, y1 = Math.sin(a1) * rr;
+    const x2 = Math.cos(a2) * rr, y2 = Math.sin(a2) * rr;
+    const arc = document.createElementNS(NS, 'path');
+    arc.setAttribute('d', 'M' + x1.toFixed(2) + ' ' + y1.toFixed(2) +
+      ' A' + rr.toFixed(2) + ' ' + rr.toFixed(2) + ' 0 0 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2));
+    arc.setAttribute('fill', 'none');
+    arc.setAttribute('stroke', '#ffffff');
+    arc.setAttribute('stroke-width', Math.max(1, r * .10).toFixed(1));
+    arc.setAttribute('stroke-linecap', 'round');
+    arc.setAttribute('opacity', '.42');
+    g.appendChild(arc);
+
+    const hi = document.createElementNS(NS, 'ellipse');
+    hi.setAttribute('cx', -r * .32);
+    hi.setAttribute('cy', -r * .38);
+    hi.setAttribute('rx', r * .42);
+    hi.setAttribute('ry', r * .23);
+    hi.setAttribute('fill', 'url(#gHi)');
+    hi.setAttribute('opacity', '.72');
+    hi.setAttribute('transform', 'rotate(-32 ' + (-r * .32) + ' ' + (-r * .38) + ')');
+    g.appendChild(hi);
+
+    const dot = document.createElementNS(NS, 'circle');
+    dot.setAttribute('cx', -r * .38);
+    dot.setAttribute('cy', -r * .44);
+    dot.setAttribute('r', Math.max(1.1, r * .105));
+    dot.setAttribute('fill', '#ffffff');
+    dot.setAttribute('opacity', '.95');
+    g.appendChild(dot);
+
+    const digits = L.label.length;
+    const fs = digits <= 1 ? r * .84 : digits === 2 ? r * .70 : digits === 3 ? r * .54 : r * .42;
+    const t = document.createElementNS(NS, 'text');
+    t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('dominant-baseline', 'central');
+    t.setAttribute('font-size', fs.toFixed(1));
+    t.setAttribute('font-weight', '900');
+    t.setAttribute('fill', '#0b1730');
+    t.setAttribute('stroke', 'rgba(255,255,255,.66)');
+    t.setAttribute('stroke-width', Math.max(1.2, r * .10).toFixed(1));
+    t.setAttribute('paint-order', 'stroke fill');
+    t.setAttribute('opacity', '.94');
+    t.setAttribute('style', 'font-family:-apple-system,"PingFang SC",sans-serif;letter-spacing:.5px;');
+    t.textContent = L.label;
+    g.appendChild(t);
+
+    return g;
+  }
+
+  /* ── 陨石球：作为吊球投放，落点附近最多 2 个球降 1 级 ── */
+  function makeObstacleEl(){
+    const r = OBS_R;
+    const g = document.createElementNS(NS, 'g');
+    g.setAttribute('class', 'obs meteor');
+
+    const glow = document.createElementNS(NS, 'circle');
+    glow.setAttribute('r', r * 1.8);
+    glow.setAttribute('fill', 'url(#glObs)');
+    glow.setAttribute('opacity', '.55');
+    g.appendChild(glow);
+
+    const body = document.createElementNS(NS, 'circle');
+    body.setAttribute('r', r);
+    body.setAttribute('fill', 'url(#gObs)');
+    body.setAttribute('stroke', 'url(#gObsEdge)');
+    body.setAttribute('stroke-width', '1.4');
+    g.appendChild(body);
+
+    // 裂纹
+    const crack = document.createElementNS(NS, 'path');
+    crack.setAttribute('d', 'M-11 -7 L-3 -2 L-6 6 L3 11 M-3 -2 L7 -9 M3 11 L11 4');
+    crack.setAttribute('fill', 'none');
+    crack.setAttribute('stroke', '#c4b5fd');
+    crack.setAttribute('stroke-width', '1.1');
+    crack.setAttribute('stroke-linecap', 'round');
+    crack.setAttribute('opacity', '.72');
+    g.appendChild(crack);
+
+    const core = document.createElementNS(NS, 'circle');
+    core.setAttribute('r', 3.2);
+    core.setAttribute('fill', '#fb7185');
+    core.setAttribute('opacity', '.9');
+    g.appendChild(core);
+
+    // 危险外环：提示这颗落地会爆
+    const warn = document.createElementNS(NS, 'circle');
+    warn.setAttribute('r', r * 1.42);
+    warn.setAttribute('fill', 'none');
+    warn.setAttribute('stroke', '#fb7185');
+    warn.setAttribute('stroke-width', '1.2');
+    warn.setAttribute('stroke-dasharray', '3 6');
+    warn.setAttribute('opacity', '.72');
+    g.appendChild(warn);
+
+    return g;
+  }
+
+  function addMeteor(x, y){
+    const el = makeObstacleEl();
+    ballsG.appendChild(el);
+    const b = {
+      x:x, y:y, vx:0, vy:60,
+      r:OBS_R, level:-1, obstacle:true, meteor:true,
+      el:el, age:0, dead:false, pop:1, sq:0, calm:0
+    };
+    balls.push(b);
+    return b;
+  }
+
+  /* ───────── 球管理 ───────── */
+  function addBall(o){
+    const L = LEVELS[o.level];
+    const el = makeBallEl(o.level);
+    ballsG.appendChild(el);
+
+    const b = {
+      x: o.x, y: o.y,
+      vx: o.vx || 0, vy: o.vy || 0,
+      r: L.r, level: o.level,
+      el: el,
+      age: 0,
+      dead: false,
+      pop: (o.pop === undefined ? 1 : o.pop),
+      sq: 0,
+      calm: 0,
+      aimed: o.aimed !== false
+    };
+    // 未瞄准的散球略暗，提示它不会参与合成
+    if (!b.aimed) el.classList.add('dim');
+    balls.push(b);
+    return b;
+  }
+
+  function updateScore(){
+    scoreText.textContent = score;
+    scoreText.classList.remove('bump');
+    void scoreText.getBoundingClientRect();
+    scoreText.classList.add('bump');
+  }
+
+  /* ───────── 柔和音效引擎 ─────────
+     全部由 Web Audio 实时合成，无外部资源。
+     正弦/三角波 + 五声音阶 + 软起音 + 暗柔混响，规避方波与高频刺耳。 */
+  let AC = null, master = null, revBus = null, comp = null;
+  let audioOn = true, audioReady = false;
+  let ambientT = 0, ambientAt = 7;
+  let lastTapT = 0, lastLandT = 0, lastWarnT = 0;
+  let sfxCount = 0;
+
+  const PENTA = [0, 2, 4, 7, 9];   // 五声音阶，天然协和
+  const ROOT  = 220;               // A3
+
+  function initAudio(){
+    if (audioReady){ if (AC.state === 'suspended') AC.resume(); return; }
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx){ audioOn = false; return; }
+    try {
+      AC = new Ctx();
+      master = AC.createGain(); master.gain.value = audioOn ? .58 : 0;
+      comp = AC.createDynamicsCompressor();
+      comp.threshold.value = -22; comp.knee.value = 26; comp.ratio.value = 3.2;
+      comp.attack.value = .012; comp.release.value = .28;
+      const soft = AC.createBiquadFilter();
+      soft.type = 'lowpass'; soft.frequency.value = 6200; soft.Q.value = .4;
+      master.connect(comp); comp.connect(soft); soft.connect(AC.destination);
+
+      // 程序生成脉冲响应：低通后的衰减噪声 → 暗柔混响尾
+      const len = Math.floor(AC.sampleRate * 1.9);
+      const ir = AC.createBuffer(2, len, AC.sampleRate);
+      for (let ch = 0; ch < 2; ch++){
+        const d = ir.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++){
+          const n = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+          lp += (n - lp) * .16;
+          d[i] = lp * .7;
+        }
+      }
+      revBus = AC.createConvolver(); revBus.buffer = ir;
+      const rg = AC.createGain(); rg.gain.value = .30;
+      revBus.connect(rg); rg.connect(master);
+
+      audioReady = true;
+      sfxClick();
+    } catch(err){ audioOn = false; }
+  }
+
+  function penta(step, oct){
+    const s = ((step % 5) + 5) % 5;
+    const o = Math.floor(step / 5) + (oct || 0);
+    return ROOT * Math.pow(2, (PENTA[s] + o * 12) / 12);
+  }
+
+  function tone(freq, o){
+    if (!audioReady || !audioOn || !AC) return;
+    o = o || {};
+    const t   = AC.currentTime + (o.delay || 0);
+    const dur = o.dur || .5;
+    const amp = o.amp === undefined ? .10 : o.amp;
+    const atk = o.attack === undefined ? .012 : o.attack;
+
+    const v = AC.createOscillator();
+    v.type = o.type || 'sine';
+    v.frequency.setValueAtTime(Math.max(40, freq), t);
+    if (o.slide) v.frequency.exponentialRampToValueAtTime(Math.max(40, freq * o.slide), t + dur * .9);
+    if (o.detune) v.detune.value = o.detune;
+
+    const g = AC.createGain();
+    g.gain.setValueAtTime(.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(.0002, amp), t + atk);
+    g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+
+    let tail = v;
+    if (o.lp){
+      const f = AC.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = o.lp; f.Q.value = .5;
+      v.connect(f); tail = f;
+    }
+    tail.connect(g);
+    g.connect(master);
+    if (o.rev !== 0){
+      const send = AC.createGain();
+      send.gain.value = o.rev === undefined ? .34 : o.rev;
+      g.connect(send); send.connect(revBus);
+    }
+    v.start(t); v.stop(t + dur + .06);
+    sfxCount++;
+  }
+
+  function noise(o){
+    if (!audioReady || !audioOn || !AC) return;
+    o = o || {};
+    const t   = AC.currentTime + (o.delay || 0);
+    const dur = o.dur || .5;
+    const len = Math.ceil(AC.sampleRate * (dur + .05));
+    const buf = AC.createBuffer(1, len, AC.sampleRate);
+    const d = buf.getChannelData(0);
+    let lp = 0, lp2 = 0;
+    const k = o.bright ? .5 : .12;
+    for (let i = 0; i < len; i++){
+      lp  += ((Math.random() * 2 - 1) - lp) * k;
+      lp2 += (lp - lp2) * .18;
+      d[i] = lp2;
+    }
+    const src = AC.createBufferSource(); src.buffer = buf;
+    const f = AC.createBiquadFilter();
+    f.type = o.type || 'lowpass';
+    f.frequency.setValueAtTime(o.f0 || 900, t);
+    if (o.f1) f.frequency.exponentialRampToValueAtTime(o.f1, t + dur * .9);
+    f.Q.value = .6;
+    const g = AC.createGain();
+    const amp = o.amp === undefined ? .05 : o.amp;
+    g.gain.setValueAtTime(.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(.0002, amp), t + (o.attack || .03));
+    g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(master);
+    if (o.rev){
+      const send = AC.createGain(); send.gain.value = o.rev;
+      g.connect(send); send.connect(revBus);
+    }
+    src.start(t); src.stop(t + dur + .04);
+    sfxCount++;
+  }
+
+  /* ── 事件音色 ── */
+  function sfxClick(){
+    tone(880,  { dur:.13, amp:.045, attack:.006, rev:.18 });
+    tone(1320, { dur:.10, amp:.018, delay:.018, rev:.12 });
+  }
+  function sfxDrop(level){
+    const f = penta(2 + level, 0);
+    tone(f,    { dur:.38, amp:.085, slide:.82, attack:.008, rev:.35 });
+    tone(f*2,  { dur:.22, amp:.022, slide:.88, delay:.012, rev:.22 });
+    noise({ dur:.16, amp:.016, f0:1100, f1:420, attack:.012, rev:.15 });
+  }
+  function sfxLand(speed, level){
+    const now = performance.now();
+    if (now - lastLandT < 55) return;
+    lastLandT = now;
+    const a = clamp(speed / 1400, .12, 1);
+    const f = penta(Math.max(0, level) % 5, -1) * (1 + (Math.random()*2-1)*.015);
+    tone(f,     { dur:.20 + a*.12, amp:.028 + a*.045, slide:.86,
+                  type:'triangle', lp:1500, attack:.006, rev:.24 });
+    tone(f*2.01,{ dur:.12, amp:.010 + a*.012, delay:.008, rev:.12 });
+  }
+  function sfxTap(strength){
+    const now = performance.now();
+    if (now - lastTapT < 85) return;
+    lastTapT = now;
+    const a = clamp(strength, .15, 1);
+    tone(penta(1 + Math.floor(Math.random()*4), 1), {
+      dur:.13, amp:.012 + a*.022, attack:.005, rev:.18,
+      detune:(Math.random()*2-1)*8
+    });
+  }
+  function sfxMerge(nl){
+    const b = penta(nl, 0);
+    tone(b,     { dur:.62, amp:.10,  attack:.010, rev:.48 });
+    tone(b*1.5, { dur:.50, amp:.045, delay:.035, rev:.38 });
+    tone(b*2,   { dur:.38, amp:.030, delay:.070, rev:.34 });
+    tone(b*3,   { dur:.24, amp:.012, delay:.090, rev:.22, lp:3200 });
+    if (nl >= 5) tone(b*4, { dur:.55, amp:.013, delay:.14, rev:.50, lp:3400, attack:.05 });
+    noise({ dur:.22, amp:.018, f0:1500, f1:600, attack:.008, rev:.30 });
+  }
+  function sfxCombo(n){
+    const f = penta(3 + n, 1);
+    tone(f,     { dur:.34, amp:.055, delay:.10, rev:.42 });
+    tone(f*1.5, { dur:.26, amp:.022, delay:.16, rev:.30 });
+  }
+  function sfxStage(){
+    [0,2,4,5,7].forEach((s,i) => tone(penta(s,1), { dur:.70, amp:.055, delay:i*.095, rev:.50 }));
+    noise({ dur:.70, amp:.022, f0:500, f1:1800, attack:.10, rev:.40 });
+  }
+  function sfxWin(){
+    [0,2,4,7,9,12,14].forEach((s,i) => tone(penta(s,0), { dur:1.15, amp:.062, delay:i*.11, rev:.60 }));
+    tone(penta(0,-1), { dur:1.60, amp:.070, delay:.10, rev:.60 });
+    tone(penta(4,1),  { dur:1.30, amp:.032, delay:.62, rev:.60 });
+  }
+  function sfxDissipate(){
+    [0,2,4,7,9,12].forEach((s,i) => tone(penta(s,1), { dur:.90, amp:.048, delay:i*.065, rev:.65 }));
+    noise({ dur:1.15, amp:.045, f0:420, f1:2600, attack:.16, rev:.55 });
+    tone(penta(0,2), { dur:1.50, amp:.026, delay:.42, rev:.70 });
+  }
+  function sfxOver(){
+    [7,4,2,0].forEach((s,i) => tone(penta(s,0), { dur:1.0, amp:.058, delay:i*.16, rev:.55, slide:.97 }));
+    tone(penta(0,-2), { dur:1.5, amp:.045, delay:.50, rev:.50 });
+  }
+  function sfxLock(){
+    tone(penta(0,-1), { dur:.50, amp:.075, type:'triangle', lp:900, slide:.88, rev:.35 });
+    tone(penta(2,-1), { dur:.40, amp:.040, delay:.09, lp:1100, rev:.30 });
+    noise({ dur:.35, amp:.022, f0:700, f1:260, attack:.02, rev:.25 });
+  }
+  function sfxDeny(){
+    tone(174, { dur:.22, amp:.045, type:'triangle', lp:700, slide:.90, rev:.20 });
+  }
+  function sfxObstacle(){
+    tone(penta(0,-2), { dur:.60, amp:.070, type:'triangle', lp:620, slide:1.06, rev:.40 });
+    noise({ dur:.50, amp:.028, f0:300, f1:900, attack:.09, rev:.30 });
+  }
+  function sfxShatter(){
+    for (let i = 0; i < 6; i++){
+      tone(penta(2 + i, 1) * (1 + (Math.random()*2-1)*.02), {
+        dur:.20 + Math.random()*.25, amp:.022, delay:i*.028, rev:.45
+      });
+    }
+    noise({ dur:.30, amp:.020, f0:1800, f1:700, attack:.012, rev:.30 });
+  }
+  function sfxEvent(kind){
+    if (kind === '阵风'){
+      noise({ dur:1.25, amp:.050, f0:300, f1:1500, attack:.28, rev:.50 });
+      tone(penta(2,0), { dur:1.0, amp:.035, slide:1.12, rev:.50 });
+    } else if (kind === '湍流'){
+      noise({ dur:.85, amp:.045, f0:900, f1:350, attack:.05, rev:.40 });
+      [0,3,1,4].forEach((s,i) => tone(penta(s,0), { dur:.35, amp:.030, delay:i*.07, rev:.35 }));
+    } else {
+      sfxObstacle();
+    }
+  }
+  function sfxWarn(){
+    const now = performance.now();
+    if (now - lastWarnT < 620) return;
+    lastWarnT = now;
+    tone(penta(0,-2), { dur:.42, amp:.050, type:'triangle', lp:520, rev:.25 });
+    tone(penta(2,-2), { dur:.30, amp:.022, delay:.06, lp:600, rev:.20 });
+  }
+  function sfxAmbient(){
+    const s = Math.floor(Math.random()*5);
+    tone(penta(s,2) * (1 + (Math.random()*2-1)*.006),
+         { dur:1.8, amp:.014, attack:.09, rev:.75 });
+    if (Math.random() < .45)
+      tone(penta(s+2,2), { dur:1.5, amp:.009, delay:.28, attack:.12, rev:.75 });
+  }
+
+  /* ───────── 机制系统 ───────── */
+  function clearLock(){
+    lockT = 0;
+    lockZone.classList.remove('on');
+    lockZone.setAttribute('opacity', '0');
+    lockLabel.classList.remove('on');
+    lockLabel.setAttribute('opacity', '0');
+  }
+
+  function inLock(x){
+    return lockT > 0 && Math.abs(x - lockX) < LOCK_W / 2;
+  }
+
+  function triggerLock(){
+    lockX = clamp(lastDropX, WALL_L + LOCK_W/2, WALL_R - LOCK_W/2);
+    lockT = 2.4 + goalIdx * .25;
+    sameSpot = 0;
+
+    lockZone.setAttribute('x', (lockX - LOCK_W/2).toFixed(1));
+    lockZone.setAttribute('width', LOCK_W);
+    lockZone.classList.add('on');
+    lockLabel.setAttribute('x', lockX.toFixed(1));
+    lockLabel.classList.add('on');
+
+    // 锁区内的球被向外推开
+    for (const b of balls){
+      if (b.dead || Math.abs(b.x - lockX) > LOCK_W/2 + b.r) continue;
+      b.vx += (b.x < lockX ? -1 : 1) * (90 + Math.random() * 70);
+      b.vy -= 40;
+      b.calm = 0;
+      b.sq = Math.max(b.sq, .25);
+    }
+    showToast('落点锁定 · 必须换位置投放');
+    flashScreen('#fb7185', 5);
+    sfxLock();
+    shake = Math.min(1.25, shake + .5);
+  }
+
+  /* 陨石不再自己从天而降，而是占掉下一次吊球配额，逼玩家亲手投放 */
+  function queueMeteor(silent){
+    if (dropCount - lastMeteorDrop < 5) return false;
+    lastMeteorDrop = dropCount;
+    meteorPending = true;
+    if (!silent){
+      showToast('陨石装填 · 下一颗必须投出，落点附近球会降级');
+      flashScreen('#fb7185', 5);
+      sfxObstacle();
+    }
+    return true;
+  }
+
+  function triggerEvent(){
+    const kind = EVENTS[Math.floor(Math.random() * EVENTS.length)];
+    if (kind === '阵风'){
+      gust = (wind >= 0 ? 1 : -1) * windAmp * 1.9;
+      gustT = 1.7;
+      showToast('阵风来袭 · 落点大幅偏移');
+      flashScreen('#7dd3fc', 4);
+    } else if (kind === '湍流'){
+      for (const b of balls){
+        if (b.dead) continue;
+        b.vx += (Math.random() * 2 - 1) * (80 + stage * 9);
+        b.vy -= 24 + Math.random() * 36;
+        b.calm = 0;
+        b.sq = Math.max(b.sq, .26);
+      }
+      showToast('湍流 · 整齐堆叠被打散');
+      shake = Math.min(1.25, shake + .75);
+      flashScreen('#a78bfa', 5);
+    } else {
+      queueMeteor(true);
+      showToast('陨石来袭 · 下一颗吊球会炸毁落点附近 2 球');
+      showStageFx('陨石');
+      sfxEvent(kind);
+      return;
+    }
+    showStageFx(kind);
+    sfxEvent(kind);
+  }
+
+  /* 每次投放结算：同点连投 / 冷却惩罚 / 随机事件 / 障碍 */
+  function onDrop(x){
+    dropCount++;
+    sameSpot = Math.abs(x - lastDropX) <= SAME_TOL ? sameSpot + 1 : 1;
+    lastDropX = x;
+
+    if (sameSpot >= lockNeed && lockT <= 0) triggerLock();
+
+    if (dropCount >= eventAt){
+      eventAt = dropCount + Math.max(6, obsEvery + 2 + Math.floor(Math.random() * 4));
+      triggerEvent();
+    } else if (dropCount % obsEvery === 0){
+      if (queueMeteor(true)) showStageFx('陨石装填');
+    }
+  }
+
+  /* 球被陨石炸中：等级 -1；已是 2 的球直接碎掉 */
+  function demote(q, sx, sy){
+    const nl = q.level - 1;
+    q.el.remove();
+    q.calm = 0;
+    q.pop = 0;
+    q.sq = .5;
+    q.aimed = false;      // 被炸过的球失去"瞄准"资格，成为无法合成的散球死重
+    q.vx += (q.x - sx) * 1.1;
+    q.vy -= 110;
+    if (nl < 0){
+      q.dead = true;
+      addRing(q.x, q.y, 4, 34, '#c4b5fd', .36, 0, 1.4);
+      popScore(q.x, q.y - 12, '碎', 0);
+    } else {
+      const el = makeBallEl(nl);
+      ballsG.appendChild(el);
+      q.el = el;
+      q.level = nl;
+      q.r = LEVELS[nl].r;
+      el.classList.add('dim');
+      popScore(q.x, q.y - q.r, '−1', 0);
+    }
+  }
+
+  /* 陨石爆裂：范围内最近的至多 2 颗球降 1 级（已瞄准的球也照降） */
+  function explodeMeteor(b){
+    if (b.dead) return;
+    b.dead = true;
+    b.el.remove();
+    const x = b.x, y = b.y;
+
+    const cand = [];
+    for (const q of balls){
+      if (q.dead || q === b || q.obstacle) continue;
+      const d = Math.hypot(q.x - x, q.y - y);
+      if (d < METEOR_R + q.r) cand.push({ q:q, d:d });
+    }
+    cand.sort((p, r) => p.d - r.d);
+    const hit = cand.slice(0, METEOR_MAX);
+
+    // 危险线下压幅度取决于炸中几颗球：投到空列可以少挨一刀，
+    // 砸进球堆则红压得更狠，形成明确的落点抉择
+    zonePulse = Math.min(150, zonePulse + 5 + hit.length * 7);
+
+    for (const o of hit) demote(o.q, x, y);
+
+    // 冲击把周围整齐堆叠打散，且全部打断安定
+    for (const q of balls){
+      if (q.dead || q === b) continue;
+      const dx = q.x - x, dy = q.y - y;
+      const d = Math.hypot(dx, dy) || .001;
+      if (d > METEOR_R + q.r) continue;
+      const f = (1 - d / (METEOR_R + q.r)) * 150;
+      q.vx += dx / d * f;
+      q.vy += dy / d * f - 30;
+      q.calm = 0;
+      q.sq = Math.max(q.sq, .3);
+    }
+
+    addRing(x, y, 10, METEOR_R * 1.05, '#fb7185', .58, 0, 3);
+    addRing(x, y, 6,  METEOR_R * 1.4, '#c4b5fd', .72, .09, 1.6);
+    flashScreen('#fb7185', 8);
+    shake = Math.min(1.25, shake + .85);
+    sfxShatter();
+    sfxObstacle();
+    showStageFx(hit.length ? '陨石 · ' + hit.length + ' 球降级' : '陨石爆裂');
+  }
+
+  function shatter(b){
+    if (b.meteor){ explodeMeteor(b); return; }
+    b.dead = true;
+    b.el.remove();
+    const x = b.x, y = b.y;
+    for (let i = 0; i < 6; i++){
+      const a = Math.random() * Math.PI * 2;
+      const sp = 90 + Math.random() * 210;
+      const s = 3 + Math.random() * 3;
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', 'M' + (-s) + ' ' + (-s*.6) + ' L' + s + ' ' + (-s*.3) + ' L' + (s*.4) + ' ' + s + ' Z');
+      p.setAttribute('fill', Math.random() < .5 ? '#c4b5fd' : '#fb7185');
+      p.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+      fxG.appendChild(p);
+      fx.push({
+        el:p, t:0, dur:.5 + Math.random() * .4, type:'particle',
+        x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 70,
+        isStar:true, rot:Math.random()*360, spin:(Math.random()*2-1)*500
+      });
+    }
+    addRing(x, y, 6, 72, '#fb7185', .45, 0, 2);
+    sfxShatter();
+    score += 12;
+    updateScore();
+  }
+
+  /* 散球被合成震波净化：误投不是死局，但只有持续合成才能清得过来 */
+  function dissolve(b){
+    b.dead = true;
+    b.el.remove();
+    const x = b.x, y = b.y;
+    for (let i = 0; i < 3; i++){
+      const a = Math.random() * Math.PI * 2;
+      const sp = 50 + Math.random() * 110;
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', x); c.setAttribute('cy', y);
+      c.setAttribute('r', (1.2 + Math.random() * 1.8).toFixed(1));
+      c.setAttribute('fill', '#c4b5fd');
+      fxG.appendChild(c);
+      fx.push({ el:c, t:0, dur:.34 + Math.random() * .3, type:'particle',
+        x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 60,
+        isStar:false, rot:0, spin:0 });
+    }
+    addRing(x, y, 4, 32, '#c4b5fd', .36, 0, 1.4);
+  }
+
+  /* 合成震波：小范围轻推 + 提前引爆陨石 / 净化散球；被推的球需重新安定才能合成 */
+  function shockwave(x, y, power){
+    const R = 46 + power * 7;
+    let dissolved = 0;
+    addRing(x, y, 10, R * 1.5, '#ffffff', .5, .06, 2);
+    for (const b of balls){
+      if (b.dead) continue;
+      const dx = b.x - x, dy = b.y - y;
+      const d = Math.hypot(dx, dy) || .001;
+      if (d > R + b.r) continue;
+      if (b.obstacle){ shatter(b); continue; }
+      if (!b.aimed){
+        // 一次震波最多净化 2 颗散球，成片的陨石残骸清不过来
+        if (d < R * .9 && dissolved < 2){ dissolve(b); dissolved++; }
+        continue;
+      }
+      const f = (1 - d / (R + b.r)) * (78 + power * 8);
+      b.vx += dx / d * f;
+      b.vy += dy / d * f - 10;
+      b.calm = 0;
+      b.sq = Math.max(b.sq, .22);
+    }
+  }
+
+  let mechUiT = 0, mechUiKey = '';
+  function updateMech(dt){
+    zonePulse = Math.max(0, zonePulse - dt * 1.1);
+    mechUiT += dt;
+    windT += dt;
+    const base = Math.sin(windT * .58) * .72 + Math.sin(windT * 1.37 + 1.1) * .28;
+    wind = windAmp * base;
+    if (gustT > 0){
+      gustT -= dt;
+      wind += gust;
+      if (gustT <= 0) gust = 0;
+    }
+
+    if (lockT > 0){
+      lockT -= dt;
+      if (lockT <= 0){ clearLock(); }
+    }
+
+    // 风线/文本属于纯展示信息，8Hz 刷新足够；避免每帧改 animationDuration 导致动画重启
+    if (mechUiT < .12) return;
+    mechUiT = 0;
+
+    const k = Math.min(1.6, Math.abs(wind) / windAmp);
+    const dur = clamp(2.8 - k * 1.4, .65, 2.8).toFixed(2);
+    const dir = wind >= 0 ? 'normal' : 'reverse';
+    const op  = (.18 + k * .42).toFixed(2);
+    const key = dur + dir + op + (gustT > 0 ? 1 : 0) + lockT.toFixed(1) + sameSpot + lockNeed;
+    if (key !== mechUiKey){
+      mechUiKey = key;
+      const lines = windLines.children;
+      for (let i = 0; i < lines.length; i++){
+        const l = lines[i];
+        if (l.style.animationDirection !== dir) l.style.animationDirection = dir;
+        if (l.style.animationDuration !== dur + 's') l.style.animationDuration = dur + 's';
+        l.setAttribute('opacity', op);
+      }
+      windText.textContent = '风 ' + (wind >= 0 ? '→' : '←') + ' ' + k.toFixed(1);
+      windText.setAttribute('fill', gustT > 0 ? '#ffd9a8' : '#8fd6ff');
+      spotText.textContent = lockT > 0
+        ? '锁定 ' + lockT.toFixed(1) + 's'
+        : '同点 ' + sameSpot + '/' + lockNeed;
+      spotText.setAttribute('fill', lockT > 0 ? '#ff9b9b'
+        : (sameSpot >= lockNeed - 1 ? '#fbbf72' : '#8ab4e8'));
+    }
+  }
+
+  /* ───────── 阶段 / 难度 / 通关 ───────── */
+  function applyStage(){
+    const S = STAGES[Math.min(stage, STAGES.length) - 1];
+    const boost = goalIdx;        // 每进阶一层额外加码
+    const elv = vanishCount;      // 4096 消散次数 → 无限难度
+
+    GRAV = S.grav + boost * 140 + elv * 90;
+    COOL = Math.max(.10, S.cool - boost * .015 - elv * .006);
+    WARN = Math.max(.42, S.warn - boost * .07 - elv * .055);
+    ZONE = Math.min(104, S.zone + boost * 6 + elv * 5);
+
+    // 机制强度随阶段 / 目标阶梯 / 消散次数递增
+    windAmp  = 120 + stage * 26 + boost * 55 + elv * 22;
+    lockNeed = Math.max(2, 4 - boost - (elv > 0 ? 1 : 0));
+    obsEvery = Math.max(4, 8 - boost - Math.floor(elv / 2));
+
+    dangerZone.setAttribute('height', ZONE);
+    dangerZone.setAttribute('opacity', ZONE > 0 ? '.95' : '0');
+
+    if (goalIdx >= 3){
+      stageText.textContent = '∞ 无限 LV' + vanishCount;
+      targetText.textContent = '4096 消散';
+    } else {
+      stageText.textContent = 'STAGE ' + stage + '/' + STAGES.length;
+      targetText.textContent = '目标 ' + LEVELS[GOALS[goalIdx].lv].label;
+    }
+  }
+
+  function showToast(text){
+    toastEl.textContent = text;
+    toastEl.classList.remove('show');
+    void toastEl.offsetWidth;
+    toastEl.classList.add('show');
+  }
+
+  function showStageFx(text){
+    stageFx.textContent = text;
+    stageFx.classList.remove('show');
+    void stageFx.getBoundingClientRect();
+    stageFx.classList.add('show');
+  }
+
+  function seedBalls(n){
+    for (let i = 0; i < n; i++){
+      const lv = Math.floor(Math.random() * 3);
+      const L = LEVELS[lv];
+      const x = 60 + Math.random() * 280;
+      const y = FLOOR - L.r - 18 - Math.random() * 90;
+      addBall({ x:x, y:y, level:lv, vx:(Math.random()*2-1)*40, vy:0, pop:0 });
+      burst(x, y, L.r, L.c[0], L.c[1], lv);
+    }
+  }
+
+  function onStageUp(){
+    const S = STAGES[Math.min(stage, STAGES.length) - 1];
+    showStageFx('STAGE ' + stage);
+    seedBalls(S.seed);
+    flashScreen('#a78bfa', stage);
+    shake = Math.min(1.25, shake + .6);
+    showToast('难度提升 · 下落更快 / 危险区扩大');
+    sfxStage();
+    combo = 0; comboT = 0;
+    comboG.style.opacity = '0';
+  }
+
+  function checkStage(){
+    if (state !== 'playing' || goalIdx >= 3) return;
+    const goal = STAGES[stage - 1].target;
+    if (stage < STAGES.length && score >= goal){
+      stage++;
+      applyStage();
+      onStageUp();
+    }
+  }
+
+  function checkGoal(nl){
+    if (goalIdx >= 3 || pendingWin || state !== 'playing') return;
+    if (nl === GOALS[goalIdx].lv){
+      pendingWin = true;
+      const g = goalIdx;
+      setTimeout(() => { if (state === 'playing') win(g); }, 760);
+    }
+  }
+
+  /* 4096 不落场，生成即消散 */
+  function dissipate(x, y){
+    addRing(x, y, 14, 300, '#67e8f9', .92, 0, 6);
+    addRing(x, y, 8,  400, '#ffffff', 1.10, .14, 2.6);
+    flashScreen('#fb7185', 11);
+    sfxDissipate();
+    setTimeout(() => { if (state === 'playing') showStageFx('4096 消散'); }, 140);
+    shake = 1.25;
+    vanishCount++;
+
+    if (goalIdx < 3){
+      pendingWin = true;
+      const g = goalIdx;
+      setTimeout(() => { if (state === 'playing') win(g); }, 980);
+    } else {
+      applyStage();
+      seedBalls(1);
+      showToast('4096 消散 · 无限 LV' + vanishCount + ' · 难度再升');
+    }
+  }
+
+  function saveBest(){
+    try {
+      const b = +(localStorage.getItem('mb_best') || 0);
+      best = Math.max(b, score);
+      localStorage.setItem('mb_best', best);
+    } catch(err){ best = Math.max(best, score); }
+  }
+
+  function win(g){
+    if (state !== 'playing') return;
+    state = 'won';
+    holding = false;
+    dragging = false;
+    hideHold();
+    comboG.style.opacity = '0';
+    dangerVeil.style.opacity = '0';
+    dangerLine.classList.remove('warn');
+    dangerGlow.classList.remove('warn');
+
+    saveBest();
+    sfxWin();
+    const G = GOALS[Math.min(g, GOALS.length - 1)];
+    panelEl.classList.add('win');
+    overTitle.textContent = G.title;
+    overLabelText.textContent = G.label + ' · 总分';
+    finalEl.textContent = score;
+    bestEl.textContent  = best;
+    overStage.textContent = g === 2 ? '4096 已消散' : 'STAGE ' + stage + '/' + STAGES.length;
+    continueB.textContent = G.next;
+    continueB.style.display = 'block';
+    overEl.classList.remove('hidden');
+  }
+
+  /* ───────── 合成 ───────── */
+  function merge(a, b){
+    a.dead = true;
+    b.dead = true;
+
+    const nl = a.level + 1;
+    const L  = LEVELS[nl];
+    const nx = (a.x + b.x) * .5;
+    const ny = (a.y + b.y) * .5;
+
+    const isFinal = (nl === MAXL);
+    if (!isFinal){
+      pending.push({
+        x: nx, y: ny, level: nl,
+        vx: (a.vx + b.vx) * .40,
+        vy: (a.vy + b.vy) * .40 - 26,
+        pop: 0, aimed: true
+      });
+    }
+
+    a.el.remove();
+    b.el.remove();
+
+    score += L.v;
+    updateScore();
+
+    burst(nx, ny, L.r, L.c[0], L.c[1], nl);
+    shockwave(nx, ny, nl);
+    sfxMerge(nl);
+    popScore(nx, ny - L.r * .6, '+' + L.v, nl);
+    flashScreen(L.c[1], nl);
+    shake = Math.min(1.25, shake + .34 + nl * .065);
+
+    combo = comboT > 0 ? combo + 1 : 1;
+    comboT = 1.15;
+    if (combo >= 2){
+      comboText.textContent = '连击 ×' + combo;
+      comboG.style.opacity = '1';
+      comboG.classList.remove('hit');
+      void comboG.getBoundingClientRect();
+      comboG.classList.add('hit');
+      sfxCombo(combo);
+    }
+
+    if (isFinal) dissipate(nx, ny);
+    else checkGoal(nl);
+    checkStage();
+  }
+
+  /* ───────── 特效 ───────── */
+  function addRing(x, y, r0, r1, color, dur, delay, w){
+    const ring = document.createElementNS(NS, 'circle');
+    ring.setAttribute('cx', x); ring.setAttribute('cy', y);
+    ring.setAttribute('r', r0);
+    ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', color);
+    ring.setAttribute('stroke-width', w);
+    ring.setAttribute('opacity', delay ? '0' : '.9');
+    fxG.appendChild(ring);
+    fx.push({ el:ring, t:0, dur:dur, type:'ring', r0:r0, r1:r1, w0:w, delay:delay || 0 });
+  }
+
+  function starPath(s){
+    return 'M0 ' + (-s) + ' L' + (s*.24) + ' ' + (-s*.24) + ' L' + s + ' 0 L' + (s*.24) + ' ' + (s*.24) +
+           ' L0 ' + s + ' L' + (-s*.24) + ' ' + (s*.24) + ' L' + (-s) + ' 0 L' + (-s*.24) + ' ' + (-s*.24) + ' Z';
+  }
+
+  function burst(x, y, r, bright, mid, level){
+    const big = level >= 5;
+    addRing(x, y, r * .45, r * 2.6, bright, .60, 0, Math.max(2, r * .14));
+    addRing(x, y, r * .28, r * 3.4, '#ffffff', .72, .10, Math.max(1.2, r * .07));
+    if (big) addRing(x, y, r * .2, r * 4.2, mid, .88, .20, Math.max(1, r * .05));
+
+    const flash = document.createElementNS(NS, 'circle');
+    flash.setAttribute('cx', x); flash.setAttribute('cy', y);
+    flash.setAttribute('r', r * .6);
+    flash.setAttribute('fill', '#ffffff');
+    flash.setAttribute('opacity', '.78');
+    fxG.appendChild(flash);
+    fx.push({ el:flash, t:0, dur:.32, type:'flash', r0:r*.6, r1:r*2.1 });
+
+    const n = big ? 12 : 8;
+    if (fx.length > FX_CAP) return;
+    for (let i = 0; i < n; i++){
+      const a  = Math.random() * Math.PI * 2;
+      const sp = 70 + Math.random() * (big ? 250 : 190);
+      const isStar = Math.random() < .35;
+      const el = isStar
+        ? document.createElementNS(NS, 'path')
+        : document.createElementNS(NS, 'circle');
+      if (isStar){
+        const s = (2 + Math.random() * 2.6).toFixed(1);
+        el.setAttribute('d', starPath(+s));
+        el.setAttribute('fill', Math.random() < .5 ? '#ffffff' : bright);
+        el.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+      } else {
+        el.setAttribute('cx', x); el.setAttribute('cy', y);
+        el.setAttribute('r', (1.3 + Math.random() * 2.5).toFixed(1));
+        el.setAttribute('fill', Math.random() < .5 ? '#ffffff' : mid);
+      }
+      fxG.appendChild(el);
+      fx.push({
+        el:el, t:0, dur:.56 + Math.random() * .46, type:'particle',
+        x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 80,
+        isStar:isStar, rot:Math.random()*360, spin:(Math.random()*2-1)*420
+      });
+    }
+  }
+
+  function popScore(x, y, text, level){
+    const t = document.createElementNS(NS, 'text');
+    const size = level >= 5 ? 21 : 15;
+    t.setAttribute('x', x.toFixed(1)); t.setAttribute('y', y.toFixed(1));
+    t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('font-size', size);
+    t.setAttribute('font-weight', '900');
+    t.setAttribute('fill', level >= 5 ? '#ffe9a8' : '#eaf8ff');
+    t.setAttribute('stroke', 'rgba(4,10,24,.55)');
+    t.setAttribute('stroke-width', '2.4');
+    t.setAttribute('paint-order', 'stroke fill');
+    t.setAttribute('style', 'font-family:-apple-system,"PingFang SC",sans-serif;');
+    t.textContent = text;
+    fxG.appendChild(t);
+    fx.push({ el:t, t:0, dur:.92, type:'score', x:x, y:y, vy:-60, size:size });
+  }
+
+  function dropTrail(x, y, r){
+    const rect = document.createElementNS(NS, 'rect');
+    const h = r * 3.4;
+    rect.setAttribute('x', (x - r * .32).toFixed(1));
+    rect.setAttribute('y', (y + r).toFixed(1));
+    rect.setAttribute('width', (r * .64).toFixed(1));
+    rect.setAttribute('height', h.toFixed(1));
+    rect.setAttribute('rx', (r * .32).toFixed(1));
+    rect.setAttribute('fill', 'url(#trailGrad)');
+    rect.setAttribute('opacity', '.8');
+    fxG.appendChild(rect);
+    fx.push({ el:rect, t:0, dur:.44, type:'trail', y0:y + r, h0:h });
+  }
+
+  function flashScreen(color, level){
+    const a = (.28 + Math.min(.24, level * .03)).toFixed(2);
+    flashEl.style.background = 'radial-gradient(circle at 50% 56%, ' + rgba(color, a) + ', transparent 72%)';
+    flashEl.classList.remove('on');
+    void flashEl.offsetWidth;
+    flashEl.classList.add('on');
+  }
+
+  function updateFx(dt){
+    for (let i = fx.length - 1; i >= 0; i--){
+      const f = fx[i];
+
+      if (f.delay > 0){
+        f.delay -= dt;
+        if (f.delay > 0){ f.el.setAttribute('opacity', '0'); continue; }
+      }
+
+      f.t += dt;
+      const p = f.t / f.dur;
+      if (p >= 1){ f.el.remove(); fx.splice(i, 1); continue; }
+
+      if (f.type === 'ring'){
+        const e = 1 - Math.pow(1 - p, 3);
+        f.el.setAttribute('r', (f.r0 + (f.r1 - f.r0) * e).toFixed(1));
+        f.el.setAttribute('stroke-width', Math.max(.4, f.w0 * (1 - p)).toFixed(2));
+        f.el.setAttribute('opacity', (.9 * (1 - p) * (1 - p)).toFixed(3));
+      } else if (f.type === 'flash'){
+        const e = 1 - Math.pow(1 - p, 2);
+        f.el.setAttribute('r', (f.r0 + (f.r1 - f.r0) * e).toFixed(1));
+        f.el.setAttribute('opacity', (.78 * (1 - p) * (1 - p)).toFixed(3));
+      } else if (f.type === 'score'){
+        f.vy *= .94;
+        f.y += f.vy * dt;
+        const k = Math.max(0, 1 - p * 6);
+        const sc = 1 + .55 * k * k;
+        f.el.setAttribute('y', f.y.toFixed(1));
+        f.el.setAttribute('font-size', (f.size * sc).toFixed(1));
+        f.el.setAttribute('opacity', (p < .12 ? p / .12 : Math.pow(1 - (p - .12) / .88, 1.6)).toFixed(3));
+      } else if (f.type === 'trail'){
+        f.el.setAttribute('y', (f.y0 + p * 46).toFixed(1));
+        f.el.setAttribute('height', (f.h0 * (1 - p * .65)).toFixed(1));
+        f.el.setAttribute('opacity', (.8 * (1 - p) * (1 - p)).toFixed(3));
+      } else {
+        f.vy += 440 * dt;
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.rot += f.spin * dt;
+        if (f.isStar){
+          const s = (1 - p * .55).toFixed(2);
+          f.el.setAttribute('transform',
+            'translate(' + f.x.toFixed(1) + ' ' + f.y.toFixed(1) + ') rotate(' + f.rot.toFixed(0) + ') scale(' + s + ')');
+        } else {
+          f.el.setAttribute('cx', f.x.toFixed(1));
+          f.el.setAttribute('cy', f.y.toFixed(1));
+        }
+        const op = (Math.round((1 - p) * 20) / 20).toFixed(2);
+        if (op !== f._op){ f._op = op; f.el.setAttribute('opacity', op); }
+      }
+    }
+  }
+
+  /* ───────── 物理 ───────── */
+  function physics(dt){
+    for (const b of balls){
+      b.calm = Math.min(1, (b.calm || 0) + dt / .28);
+      b.vy += GRAV * dt;
+      // 风只作用于飞行中/未安定的球：已落定的球堆不再持续横向漂移
+      if (b.calm < .5) b.vx += wind * dt;
+      b.x  += b.vx * dt;
+      b.y  += b.vy * dt;
+      b.vx *= .9992;
+      b.vy *= .9992;
+    }
+
+    for (const b of balls){
+      if (b.x - b.r < WALL_L){
+        b.x = WALL_L + b.r;
+        if (b.vx < 0) b.vx *= -.28;
+      }
+      if (b.x + b.r > WALL_R){
+        b.x = WALL_R - b.r;
+        if (b.vx > 0) b.vx *= -.28;
+      }
+      if (b.y + b.r > FLOOR){
+        b.y = FLOOR - b.r;
+        if (b.vy > 0){
+          if (b.vy > 250){
+            b.sq = Math.max(b.sq, Math.min(.9, b.vy / 1800));
+            b.calm = Math.min(b.calm, .25);
+            sfxLand(b.vy, b.level);
+          }
+          b.vy *= -.14;
+        }
+        b.vx *= .78;
+      }
+    }
+
+    for (let i = 0; i < balls.length; i++){
+      const a = balls[i];
+      if (a.dead) continue;
+
+      for (let j = i + 1; j < balls.length; j++){
+        const b = balls[j];
+        if (b.dead) continue;
+
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const md = a.r + b.r;
+        if (Math.abs(dx) > md || Math.abs(dy) > md) continue;
+
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= md * md) continue;
+        const d = Math.sqrt(d2) || .0001;
+
+        const nx = dx / d;
+        const ny = dy / d;
+        const rvn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+
+        // 只有双方都已安定、且是"轻轻靠上"才合成：
+        // 被震波/湍流砸飞的球只做弹性碰撞，不再触发连锁合成
+        if (!a.obstacle && !b.obstacle && a.level === b.level && a.level < MAXL
+            && a.aimed && b.aimed
+            && a.calm > .45 && b.calm > .45 && Math.abs(rvn) < 520){
+          merge(a, b);
+          break;
+        }
+
+        const push = (md - d) * .5;
+        a.x -= nx * push; a.y -= ny * push;
+        b.x += nx * push; b.y += ny * push;
+
+        if (rvn < 0){
+          const imp = rvn * .44;
+          a.vx += nx * imp; a.vy += ny * imp;
+          b.vx -= nx * imp; b.vy -= ny * imp;
+          if (rvn < -120){
+            const st = Math.min(.8, -rvn / 1200);
+            a.sq = Math.max(a.sq, st);
+            b.sq = Math.max(b.sq, st);
+            // 只有真正被砸飞才完全打断；普通挤压只轻微延迟，避免密集堆叠时永不合成
+            if (rvn < -300){ a.calm = 0; b.calm = 0; }
+            else { a.calm = Math.min(a.calm, .35); b.calm = Math.min(b.calm, .35); }
+            sfxTap(clamp(-rvn / 900, .15, 1));
+          }
+        }
+      }
+    }
+
+    if (pending.length){
+      const list = pending.slice();
+      pending.length = 0;
+      for (const p of list) addBall(p);
+    }
+
+    // 陨石触地或碰到任意球即爆裂：落点由玩家决定，但躲不开
+    for (const b of balls){
+      if (b.dead || !b.meteor) continue;
+      let boom = (b.y + b.r >= FLOOR - 2);
+      if (!boom){
+        for (const q of balls){
+          if (q === b || q.dead || q.obstacle) continue;
+          if (Math.hypot(q.x - b.x, q.y - b.y) < q.r + b.r + 3){ boom = true; break; }
+        }
+      }
+      if (boom) explodeMeteor(b);
+    }
+
+    for (let i = balls.length - 1; i >= 0; i--){
+      if (balls[i].dead) balls.splice(i, 1);
+    }
+  }
+
+  /* ───────── 吊球 ───────── */
+  function pickLevel(){
+    const w = SPAWN_W[Math.min(stage - 1, SPAWN_W.length - 1)];
+    let sum = 0;
+    for (const v of w) sum += v;
+    let r = Math.random() * sum;
+    for (let i = 0; i < w.length; i++){
+      r -= w[i];
+      if (r <= 0) return i;
+    }
+    return 0;
+  }
+
+  function hideHold(){
+    hangG.style.display = 'none';
+    aimEl.setAttribute('opacity', '0');
+    aimGlow.setAttribute('opacity', '0');
+    aimMark.setAttribute('opacity', '0');
+  }
+
+  function holdR(){ return holdMeteor ? OBS_R : LEVELS[holdLevel].r; }
+  function meteorRate(){
+    return Math.min(.13, .022 + stage * .008 + goalIdx * .012 + vanishCount * .008);
+  }
+
+  function startHold(){
+    holding = true;
+    holdLevel = -1;
+    holdMeteor = false;
+    const canMeteor = dropCount - lastMeteorDrop >= 5;
+    if ((meteorPending && canMeteor) ||
+        (canMeteor && !meteorPending && Math.random() < meteorRate())){
+      holdMeteor = true;
+      meteorPending = false;
+      lastMeteorDrop = dropCount;
+    } else {
+      holdLevel = pickLevel();
+    }
+    const r = holdR();
+    holdX = clamp(holdX, WALL_L + r, WALL_R - r);
+
+    const el = holdMeteor ? makeObstacleEl() : makeBallEl(holdLevel);
+    el.classList.add('hanging');
+    hangBall.replaceChildren(el);
+
+    hangG.style.display = '';
+    hangG.classList.toggle('meteor', holdMeteor);
+    if (holdMeteor) showToast('陨石吊球 · 落点附近至多 2 球降 1 级');
+    aimEl.setAttribute('opacity', '.95');
+    aimGlow.setAttribute('opacity', '.055');
+    aimMark.setAttribute('opacity', '1');
+  }
+
+  function release(){
+    if (!holding) return;
+    if (inLock(holdX)){
+      showToast('落点已锁定 · 移出红区再投');
+      shake = Math.min(1.25, shake + .35);
+      sfxDeny();
+      return;
+    }
+    holding = false;
+
+    if (holdMeteor){
+      addMeteor(holdX, HANG_Y);
+      dropTrail(holdX, HANG_Y, OBS_R);
+      sfxObstacle();
+      holdCooldown = COOL;
+      hideHold();
+      hangG.classList.remove('meteor');
+      onDrop(holdX);
+      return;
+    }
+
+    // 投放横向扰动：无法靠固定 x 精确堆柱
+    const L = LEVELS[holdLevel];
+    const jitter = (Math.random() * 2 - 1) * (10 + stage * 2.5 + goalIdx * 3);
+    // 瞄准判定：与预测落点（含风漂移）附近有同级球，才算"有意图的投放"。
+    // 乱点出来的球不会自动找同伴合成，只会堆积堵线
+    const drift = clamp(wind * .28, -78, 78);
+    const ex = clamp(holdX + drift, WALL_L + L.r, WALL_R - L.r);
+    const tol = Math.max(46, L.r * 1.6);
+    let aimed = false, target = null, bestD = 1e9;
+    for (const q of balls){
+      if (q.dead || q.obstacle || q.level !== holdLevel) continue;
+      const d = Math.abs(q.x - ex);
+      if (d < tol && d < bestD){ bestD = d; target = q; }
+    }
+    if (target){
+      aimed = true;
+      // 瞄准谁就"点亮"谁：散球被激活成可合成球，构成明确的一对
+      if (!target.aimed){ target.aimed = true; target.el.classList.remove('dim'); }
+    }
+    addBall({ x:holdX, y:HANG_Y, level:holdLevel, vx:jitter, vy:60, aimed:aimed });
+    dropTrail(holdX, HANG_Y, LEVELS[holdLevel].r);
+    sfxDrop(holdLevel);
+
+    const penalty = sameSpot >= 2 ? Math.min(.42, (sameSpot - 1) * .11) : 0;
+    holdCooldown = COOL + penalty;
+    hideHold();
+    onDrop(holdX);
+  }
+
+  function moveHang(x){
+    const r = holdR();
+    let nx = clamp(x, WALL_L + r, WALL_R - r);
+    if (lockT > 0){
+      const edge = LOCK_W / 2 + r * .4;
+      if (Math.abs(nx - lockX) < edge){
+        nx = clamp(nx < lockX ? lockX - edge : lockX + edge,
+                   WALL_L + r, WALL_R - r);
+        if (Math.abs(nx - lockX) < edge) nx = holdX;
+      }
+    }
+    holdX = nx;
+  }
+
+  /* ───────── 指针输入 ───────── */
+  function toSvgPoint(evt){
+    const pt = svg.createSVGPoint();
+    pt.x = evt.clientX;
+    pt.y = evt.clientY;
+    const m = svg.getScreenCTM();
+    if (!m) return { x:200, y:0 };
+    const p = pt.matrixTransform(m.inverse());
+    return { x:p.x, y:p.y };
+  }
+
+  function onDown(e){
+    if (state !== 'playing' || !holding) return;
+    e.preventDefault();
+    initAudio();
+    const x = toSvgPoint(e).x;
+    if (inLock(x)){
+      showToast('落点已锁定 · 移出红区再投');
+      shake = Math.min(1.25, shake + .3);
+      sfxDeny();
+      return;
+    }
+    dragging = true;
+    try { svg.setPointerCapture(e.pointerId); } catch(err){}
+    moveHang(x);
+  }
+  function onMove(e){
+    if (!dragging) return;
+    e.preventDefault();
+    moveHang(toSvgPoint(e).x);
+  }
+  function onUp(e){
+    if (!dragging) return;
+    dragging = false;
+    try { svg.releasePointerCapture(e.pointerId); } catch(err){}
+    release();
+  }
+  svg.addEventListener('pointerdown',   onDown,   { passive:false });
+  svg.addEventListener('pointermove',   onMove,   { passive:false });
+  svg.addEventListener('pointerup',     onUp,     { passive:false });
+  svg.addEventListener('pointercancel', onUp,     { passive:false });
+
+  /* ───────── 结束判定 ───────── */
+  function checkOver(dt){
+    let danger = false, inZone = 0;
+    const kinds = {};
+    for (const b of balls){
+      if (!b.dead && !b.obstacle) kinds[b.level] = 1;
+    }
+    // 杂乱压力：场上球越多、等级越杂，危险带越往下压。
+    // 精打细算保持少量球 → 红线不扩张；乱点堆积 → 红线主动压下来
+    const clutter = clamp((balls.length - 20) / 28, 0, 1);
+    const effZone = ZONE + zonePulse
+                  + clutter * (16 + 2 * Math.max(0, Object.keys(kinds).length - 4));
+    if (Math.abs(effZone - (checkOver._z || 0)) > .6){
+      checkOver._z = effZone;
+      dangerZone.setAttribute('height', effZone.toFixed(1));
+    }
+
+    const line = TOP + effZone + 2;
+    for (const b of balls){
+      const inZ = (b.y - b.r) < line;
+      if (inZ) inZone++;
+      if (inZ !== !!b._burn){
+        b._burn = inZ;
+        b.el.classList.toggle('burning', inZ);
+      }
+      // 只要进入危险带就计入过载，不再要求"低速静止"：
+      // 乱跑的球同样会造成堵线，无法靠震动规避判负
+      if (b.age > .6 && inZ) danger = true;
+    }
+    // 危险带内球越多，过载越快；脱离后缓慢回落
+    dangerT = danger ? dangerT + dt * (1 + inZone * .85)
+                     : Math.max(0, dangerT - dt * .8);
+    const k = Math.min(1, dangerT / WARN);
+    const veil = (k * .62).toFixed(2);
+    if (veil !== checkOver._v){ checkOver._v = veil; dangerVeil.style.opacity = veil; }
+    const warn = dangerT > .35;
+    if (warn !== checkOver._w){
+      checkOver._w = warn;
+      dangerLine.classList.toggle('warn', warn);
+      dangerGlow.classList.toggle('warn', warn);
+    }
+    if (dangerT > .35) sfxWarn();
+    if (dangerT > WARN) gameOver();
+  }
+
+  function gameOver(){
+    if (state === 'over') return;
+    state = 'over';
+    holding = false;
+    dragging = false;
+    hideHold();
+    dangerVeil.style.opacity = '0';
+    dangerLine.classList.remove('warn');
+    dangerGlow.classList.remove('warn');
+    comboG.style.opacity = '0';
+
+    saveBest();
+    sfxOver();
+    panelEl.classList.remove('win');
+    overTitle.textContent = '游戏结束';
+    overLabelText.textContent = '本局得分';
+    overStage.textContent = goalIdx >= 3
+      ? '无限 LV' + vanishCount
+      : '目标 ' + LEVELS[GOALS[goalIdx].lv].label + ' · STAGE ' + stage + '/' + STAGES.length;
+    continueB.style.display = 'none';
+    finalEl.textContent = score;
+    bestEl.textContent  = best;
+    overEl.classList.remove('hidden');
+  }
+
+  /* ───────── 渲染 ───────── */
+  function updateHud(dt){
+    if (goalIdx >= 3){
+      progTarget = (score % 4096) / 4096;
+    } else {
+      const base = stage > 1 ? STAGES[stage - 2].target : 0;
+      const goal = STAGES[stage - 1].target;
+      progTarget = clamp((score - base) / Math.max(1, goal - base), 0, 1);
+    }
+    progShown += (progTarget - progShown) * Math.min(1, dt * 7);
+    const w = 118 * progShown;
+    if (Math.abs(w - (updateHud._w || 0)) < .25) return;
+    updateHud._w = w;
+    progFill.setAttribute('width', w.toFixed(1));
+    progDot.setAttribute('cx', (250 + w).toFixed(1));
+    progDot.setAttribute('opacity', progShown > .02 ? '.95' : '0');
+  }
+
+  function render(dt){
+    for (const b of balls){
+      let sx = 1, sy = 1;
+
+      if (b.pop < 1){
+        b.pop = Math.min(1, b.pop + dt / .45);
+        const s = 1 + .48 * Math.pow(1 - b.pop, 1.6);
+        sx *= s; sy *= s;
+      }
+      if (b.sq > .002){
+        b.sq -= dt * 6;
+        if (b.sq < 0) b.sq = 0;
+        sx *= 1 + b.sq * .16;
+        sy *= 1 - b.sq * .20;
+      }
+
+      const tf = 'translate(' + b.x.toFixed(1) + ' ' + b.y.toFixed(1) + ')' +
+                 ' scale(' + sx.toFixed(3) + ' ' + sy.toFixed(3) + ')';
+      if (tf !== b._tf){ b._tf = tf; b.el.setAttribute('transform', tf); }
+    }
+
+    // 吊球 UI 只在相关状态变化时才写 DOM（静止时几乎零写入）
+    const uiKey = holding
+      ? holdX.toFixed(1) + '|' + Math.round(clamp(wind * .28, -78, 78) / 4) + '|' + holdMeteor + '|' + holdLevel + '|' + FLOOR + '|' + combo
+      : 'idle|' + combo;
+    if (uiKey !== render._k){
+      render._k = uiKey;
+      if (holding){
+        const r = holdR();
+        const hx = holdX.toFixed(1), ry = (HANG_Y - r).toFixed(1);
+        hangBall.setAttribute('transform', 'translate(' + hx + ' ' + HANG_Y + ')');
+        ropeEl.setAttribute('x1', hx);
+        ropeEl.setAttribute('x2', hx);
+        ropeEl.setAttribute('y2', ry);
+        ropeGlow.setAttribute('x1', hx);
+        ropeGlow.setAttribute('x2', hx);
+        ropeGlow.setAttribute('y2', ry);
+        const drift = clamp(wind * .28, -78, 78);
+        const ex = clamp(holdX + drift, WALL_L + r, WALL_R - r);
+        const y1 = HANG_Y + 8, y2 = FLOOR - 6;
+        const mx = (holdX + ex) / 2 + drift * .22;
+        const d = 'M' + hx + ' ' + y1 +
+                  ' Q' + mx.toFixed(1) + ' ' + ((y1 + y2) / 2).toFixed(1) +
+                  ' ' + ex.toFixed(1) + ' ' + y2;
+        aimEl.setAttribute('d', d);
+        aimGlow.setAttribute('d', d);
+        const locked = inLock(holdX);
+        aimEl.setAttribute('stroke', (locked || holdMeteor) ? '#ff8a8a' : '#9fdcff');
+        aimGlow.setAttribute('stroke', (locked || holdMeteor) ? '#f87171' : '#7dd3fc');
+        aimGlow.setAttribute('opacity', holdMeteor ? '.13' : '.055');
+        aimMark.setAttribute('transform', 'translate(' + ex.toFixed(1) + ' ' + (FLOOR - 16).toFixed(1) + ')');
+
+        // 吊球靠近时胶囊淡出，避免遮住吊球
+        const pad = r + 10;
+        const l = (holdX - pad < 162) ? '.14' : '1';
+        const rr = (holdX + pad > 238) ? '.14' : '1';
+        hudLeft.style.opacity  = l;
+        windBox.style.opacity  = l;
+        hudRight.style.opacity = rr;
+        comboG.style.opacity   = (rr === '1' && combo >= 2) ? '1' : '0';
+      } else {
+        hudLeft.style.opacity  = '1';
+        windBox.style.opacity  = '1';
+        hudRight.style.opacity = '1';
+        comboG.style.opacity   = combo >= 2 ? '1' : '0';
+      }
+    }
+
+    updateHud(dt);
+  }
+
+  /* ───────── 主循环 ───────── */
+  let last = 0, acc = 0, fxT = 0;
+  const FIXED = 1 / 120;
+
+  /* 自适应画质：连续掉帧时自动关掉装饰动画、收紧特效上限（单向降级，避免来回抖动） */
+  let perfT = 0, perfFrames = 0, perfLong = 0, degraded = false;
+  function monitor(raw){
+    perfT += raw; perfFrames++;
+    if (raw > .028) perfLong++;
+    if (perfT < 1.2) return;
+    if (!degraded && perfLong / perfFrames > .42){
+      degraded = true;
+      skyEl.classList.add('low');
+      document.getElementById('app').classList.add('low');
+      FX_CAP = 56;
+    }
+    perfT = 0; perfFrames = 0; perfLong = 0;
+  }
+
+  function loop(t){
+    if (!last) last = t;
+    const rawDt = (t - last) / 1000;
+    let dt = rawDt;
+    last = t;
+    dt = Math.min(dt, .05);
+    if (rawDt > 0 && rawDt < .5) monitor(rawDt);
+
+    if (state === 'playing'){
+      updateMech(dt);
+
+      ambientT += dt;
+      if (ambientT >= ambientAt){
+        ambientT = 0;
+        ambientAt = 7 + Math.random() * 8;
+        if (balls.length > 1) sfxAmbient();
+      }
+
+      if (!holding && holdCooldown > 0){
+        holdCooldown -= dt;
+        if (holdCooldown <= 0) startHold();
+      }
+
+      acc += dt;
+      let n = 0;
+      while (acc >= FIXED && n < 6){
+        physics(FIXED);
+        acc -= FIXED;
+        n++;
+      }
+
+      for (const b of balls) b.age += dt;
+      checkOver(dt);
+
+      if (comboT > 0){
+        comboT -= dt;
+        if (comboT <= 0){ combo = 0; comboG.style.opacity = '0'; }
+      }
+    }
+
+    // 粒子/光环按 45Hz 推进：视觉无感，但 DOM 写入与重绘明显减少
+    fxT += dt;
+    if (fxT >= 1 / 45){ updateFx(fxT); fxT = 0; }
+    render(dt);
+
+    if (shake > .05){
+      const amp = shake * 5;
+      svg.style.transform =
+        'translate(' + ((Math.random()*2-1)*amp).toFixed(2) + 'px,' +
+                       ((Math.random()*2-1)*amp).toFixed(2) + 'px)';
+      shake *= .87;
+    } else if (svg.style.transform){
+      svg.style.transform = '';
+      shake = 0;
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  /* ───────── 重置 ───────── */
+  function reset(){
+    for (const b of balls) b.el.remove();
+    balls = []; pending = []; fx = [];
+    fxG.replaceChildren();
+
+    score = 0;
+    scoreText.textContent = '0';
+    dangerT = 0;
+    zonePulse = 0;
+    state = 'playing';
+    holding = false;
+    dragging = false;
+    holdMeteor = false;
+    meteorPending = false;
+    lastMeteorDrop = -9;
+    holdCooldown = .20;
+    holdX = 200;
+    shake = 0;
+    combo = 0; comboT = 0;
+    acc = 0; fxT = 0;
+    mechUiKey = '';
+    render._k = '';
+    checkOver._z = 0;
+    checkOver._v = '';
+
+    stage = 1;
+    goalIdx = 0;
+    vanishCount = 0;
+    progShown = 0; progTarget = 0;
+    pendingWin = false;
+
+    wind = 0; windT = 0; gust = 0; gustT = 0;
+    dropCount = 0; lastDropX = 200; sameSpot = 0;
+    lockT = 0; eventAt = 9;
+    clearLock();
+    applyStage();
+
+    svg.style.transform = '';
+    hideHold();
+    hangG.classList.remove('meteor');
+    ropeGlow.setAttribute('opacity', '.10');
+    dangerVeil.style.opacity = '0';
+    dangerLine.classList.remove('warn');
+    dangerGlow.classList.remove('warn');
+    comboG.style.opacity = '0';
+    stageFx.classList.remove('show');
+    flashEl.classList.remove('on');
+    panelEl.classList.remove('win');
+    continueB.style.display = 'none';
+    overEl.classList.add('hidden');
+
+    showToast('瞄准同级球才会合成 · 陨石吊球会让附近 2 球降级 · 目标 1024');
+  }
+  soundB.addEventListener('click', () => {
+    if (!audioReady) initAudio();
+    else if (AC.state === 'suspended') AC.resume();
+    audioOn = !audioOn;
+    if (audioReady) master.gain.setTargetAtTime(audioOn ? .58 : 0, AC.currentTime, .06);
+    soundB.classList.toggle('muted', !audioOn);
+    try { localStorage.setItem('mb_sound', audioOn ? '1' : '0'); } catch(err){}
+    if (audioOn) sfxClick();
+  });
+
+  restartB.addEventListener('click', () => { initAudio(); sfxClick(); reset(); });
+
+  continueB.addEventListener('click', () => {
+    initAudio(); sfxClick();
+    goalIdx++;
+    state = 'playing';
+    dangerT = 0;
+    pendingWin = false;
+    holdCooldown = .25;
+    clearLock();
+    eventAt = dropCount + Math.max(6, 8 - goalIdx);
+    applyStage();
+    panelEl.classList.remove('win');
+    continueB.style.display = 'none';
+    overEl.classList.add('hidden');
+
+    if (goalIdx >= 3){
+      flashScreen('#fb7185', 11);
+      showStageFx('∞ 无限');
+      shake = Math.min(1.25, shake + .7);
+      showToast('无限开启 · 4096 合成即消散，难度持续上升');
+    } else {
+      flashScreen('#a78bfa', 8);
+      showStageFx('目标 ' + LEVELS[GOALS[goalIdx].lv].label);
+      seedBalls(goalIdx);
+      showToast('新目标 · 合成 ' + LEVELS[GOALS[goalIdx].lv].label + '，难度已提升');
+    }
+  });
+
+  /* ───────── 尺寸变化 ───────── */
+  let rzT;
+  window.addEventListener('resize', () => {
+    clearTimeout(rzT);
+    rzT = setTimeout(() => {
+      layout();
+      for (const b of balls){
+        b.x = clamp(b.x, WALL_L + b.r, WALL_R - b.r);
+        b.y = clamp(b.y, TOP + b.r, FLOOR - b.r);
+      }
+    }, 160);
+  });
+
+  /* ───────── 启动 ───────── */
+  try {
+    best = +(localStorage.getItem('mb_best') || 0);
+    audioOn = localStorage.getItem('mb_sound') !== '0';
+  } catch(err){ best = 0; }
+  soundB.classList.toggle('muted', !audioOn);
+  buildDefs();
+  buildBg();
+  buildWindLines();
+  layout();
+  reset();
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>

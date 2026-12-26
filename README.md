@@ -1,61 +1,61 @@
-# HTML 工坊 · 未签名 IPA（GitHub 网页版 / 手机可操作）
+# HTML 工坊 · iOS 版 v1.9
 
-这个目录**全部文件都在根目录**，没有隐藏文件夹、没有子目录 ——
-用手机浏览器或电脑网页就能一口气上传，不需要 Mac、不需要 Xcode、不需要签名知识。
+与安卓版同 UI 的 iOS 原生壳：**WKWebView + UIScene + Swift 本地 HTTP 服务**，产物为标准未签名 IPA，用万能签 / 轻松签 / ESign / 爱思助手导入后以自有证书重签安装。
 
-## 三步出 IPA
+## 与安卓版一致的功能
 
-**1｜建仓库**
-GitHub 网页 `New repository`，名字随意（如 `htmlstudio-ios`），选 **Public**，其余都不勾，创建。
+- 语法着色（标签 / 属性 / 字符串 / 注释 / JS 关键字）、结构配平检查，未闭合或括号不匹配显示**红色状态点 + 红色行号 + 错误行底**
+- 文件树：点文件夹选中为当前目录，之后新建文件/文件夹自动落在此处，支持嵌套路径
+- 受保护的 `root/` 根目录：只读系统节点，不可删除、改名、覆盖
+- 启动自检：root 被删自动重建，旧版本平铺文件自动迁移进 root，默认首页 `index.html` 缺失自动生成
+- 内置 3 个只读游戏（吊球合成 / 星域防线 / 田园工厂），可看源码、可运行，不可修改
+- 运行预览走真实本地服务，css / js / 图片相对引用按项目目录解析
+- 内置「本地服务管理」页：端口、本机/局域网地址、服务类型、项目目录、默认首页、访问日志、重建 root、重载编辑器
 
-**2｜传文件**
-仓库页 `Add file → Upload files`，把这 6 个文件全选拖进去，提交：
-`App.swift`、`Info.plist`、`build_unsigned_ipa.sh`、`editor.html`、`workflow.yml.txt`、`README.md`
-（`shim.js` 与 `verify.js` 是本地验证脚本，传不传都不影响构建；全部文件都在根目录）
+## iOS 平台限制（重要）
 
-> 源文件叫 **App.swift**，不能叫 `main.swift`：Swift 里名为 `main.swift` 的文件会被
-> 当成顶层代码入口，与 `@main` 属性冲突导致编译失败。若之前传过 `main.swift` 请删掉。
-> 构建脚本已按 `App.swift` 编译。仓库里若还留着之前那份 `main.swift` / `game.html`，
-> 建议一并删掉（不影响构建，但避免混淆）。
+**不内置 PHP 解释器。** iOS 要求所有可执行代码都是签名过的 Mach-O，禁止 App 在运行时 exec 未签名原生二进制，也不允许像安卓那样把 `libphp.so` 提取到 nativeLibraryDir 后执行。因此：
 
-**3｜跑构建**
-`Actions → set up a workflow yourself` → 把 `workflow.yml.txt` 的内容**整段粘贴** → `Commit changes`。
-GitHub 会自动把文件建到 `.github/workflows/`，不用手动建隐藏目录。
+- `.php` 可以编辑、保存为文本，但**不会被执行**
+- 服务是 Swift 实现的本地 HTTP 监听，提供静态 HTML / CSS / JS 与文件 API
+- 需要 PHP 请用安卓版 v1.9
 
-workflow 只保留 `workflow_dispatch`，**提交文件不会自动构建**，避免消耗额度。
-然后 `Actions → 生成未签名IPA → Run workflow` → 1–2 分钟后页面底部 `Artifacts`
-下载 `HTML工坊_未签名IPA`，解压得到 `HTML工坊_未签名.ipa`。
+服务由 App 前台维持，切后台会被系统挂起。首次被局域网设备访问时可能弹出「本地网络」授权；仅在可信 WiFi 使用。
 
-把 `.ipa` 传到手机 → 万能签「资源」导入 → 用你的证书重签 → 安装。
+## 访问地址与默认首页
 
-> 有 Mac：本目录直接 `bash build_unsigned_ipa.sh`，一步出包，Actions 全省。
+- App 内编辑器：`http://127.0.0.1:<随机端口>/editor.html`
+- 管理页：`http://127.0.0.1:<随机端口>/server.html`
+- 局域网（App 前台时）：`http://<设备 IP>:<端口>/`
+- 访问 `/` 命中 `root/index.html`，即启动自检生成的默认首页
 
-## 与 Android 版的关系
-`editor.html` 与 Android APK 内的文件**逐字节一致**（SHA-256 `076d0be8…`，30589 字节），
-区块化 UI、SVG 图标、文件树、示例项目、重命名/删除、自动保存全都一样。
+## 编译
 
-Android 的 `@JavascriptInterface` 在 iOS 上由 `WKUserScript`（documentStart 注入）等价替代：
-`window.HTMLStudio` 用同步 XHR 调用本机 `/__api`，把文件操作落到 App 的 Documents/projects 目录。
+**GitHub Actions**：本仓库已预置 `.github/workflows/main.yml`，只需 `Actions → 生成未签名IPA → Run workflow`，1–2 分钟后在 Artifacts 下载。只保留 `workflow_dispatch`，提交文件不会自动构建。
 
-原生层内置只监听 `127.0.0.1` 的 HTTP 回环服务，三条路由：
-- `/editor.html` — 内嵌编辑器
-- `/__files/<项目路径>` — 项目真实文件，让 `style.css` / `app.js` / 图片的相对引用生效
-- `POST /__api` — 同步文件层（save/load/mkdir/rename/remove/exists/listTree/setCur/getCur/clipboard）
+**本地 Mac / 黑苹果**（装完整 Xcode，不能只装 Command Line Tools）：
+```
+sudo xcode-select -s /Applications/Xcode.app
+sudo xcodebuild -license accept
+bash build_unsigned_ipa.sh
+```
+出 `HTML工坊_未签名.ipa` → 万能签重签安装。脚本自检 arm64 Mach-O、plist、关键符号、6 个资源文件与仓库逐字节一致、版本号。
 
-「运行」时页面内 iframe 指向 `/__files/<当前文件路径>`，全屏沉浸、状态栏与 Home 条隐藏，
-右上角半透明返回按钮回编辑器；不访问外网、不需要网络权限。
+## 目录
 
-## 壳层
-- 竖屏全屏、状态栏隐藏、Home 指示条自动隐藏、屏幕常亮、背景色 `#05070f`
-- UIScene 生命周期（iOS 13+ 标准，iOS 26.5 兼容）
-- 禁用页面缩放/回弹/外链跳转；WebAudio 免手势播放
-- `UIApplicationSceneManifest` 显式指定 `FFSceneDelegate`，不依赖 plist 隐式解析
+```
+App.swift                 原生壳：Store / LocalServer / SHIM / WebViewController
+Info.plist                 CFBundleIdentifier com.yuanbao.htmlstudio，1.9
+editor.html                编辑器（v1.9 UI，iOS 适配）
+server.html                本地服务管理页
+ball.html / defense.html / farm.html  3 个内置只读游戏（根目录，便于手机一次全选上传）
+build_unsigned_ipa.sh      swiftc 编译 + 打包 + 自检
+.github/workflows/main.yml 预置 workflow
+workflow.yml.txt           同上，复制源
+```
 
-构建脚本自检：arm64 Mach-O、plist 合法、WKWebView / 场景类存在、editor.html 哈希一致；
-workflow 再复核 IPA 内无 `_CodeSignature` / `embedded.mobileprovision`。
+## 验证
 
-## 留意
-- `navigator.vibrate` 在 iOS WKWebView 不支持，会静默忽略。
-- 项目文件存在 App 私有 Documents 里，卸载 App 会一并清掉；重要代码用菜单「导出/分享」复制到剪贴板备份。
-- 若重签后异常，看屏幕上的文字提示（未找到 editor.html / 本地服务启动失败 / 页面地址无效），
-  或万能签的 entitlement 报错，发我即可精确定位。
+`node verify_ios.js` 做等价语义回归：Store 的 root 保护 / 游戏只读 / 启动自检 / 默认首页 / listTree、LocalServer 的路由与文件 API、SHIM 接口覆盖、SVG 命名空间与 JS 语法。另有浏览器渲染自查（v1.9 UI、红色诊断、管理页）。
+
+未做真机编译与运行验证（当前环境无 Xcode / iOS 设备），Swift 语法级编译由 Actions 或本地 Xcode 完成。
